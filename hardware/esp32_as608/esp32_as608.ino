@@ -1,783 +1,1794 @@
 /*
- * LabAssist / ESP32 + AS608. Arduino-ESP32 3.x, ArduinoJson 7,
- * Adafruit Fingerprint Sensor Library. MQTT y mbedTLS vienen con el core.
+ * LabAssist: ESP32 + AS608 + MQTT.
  *
- * Configurar junto a este sketch un archivo local labassist_secrets.h:
- *   #define LAB_WIFI_SSID "..."
- *   #define LAB_WIFI_PASSWORD "..."
- *   #define LAB_HMAC_HEX "..."  // 64 caracteres hexadecimales minúsculos
- * Opcionales: LAB_MQTT_URI, LAB_MQTT_USER, LAB_MQTT_PASSWORD, LAB_MQTT_CA_PEM (para mqtts://),
- * LAB_NTP_SERVER. No usar mqtt:// fuera del entorno local de desarrollo.
+ * Librerias Arduino:
+ * - Adafruit Fingerprint Sensor Library
+ * - PubSubClient
+ *
+ * El backend publica una orden ENROLAR. La ESP32 captura dos imagenes,
+ * crea el modelo, lo carga desde el slot y ejecuta UPLOAD para leer los
+ * bytes reales de la plantilla. La plantilla se envia en Base64 por MQTT.
  */
-#include <Arduino.h>
+
 #include <Adafruit_Fingerprint.h>
+#include <PubSubClient.h>
 #include <ArduinoJson.h>
-#include <Preferences.h>
+#include <time.h>
 #include <WiFi.h>
-#include <atomic>
-#include <esp_random.h>
-#include <mbedtls/base64.h>
-#include <mbedtls/md.h>
-#include <mbedtls/platform_util.h>
-#include <mqtt_client.h>
-#include <sys/time.h>
 
-#if __has_include("labassist_secrets.h")
-#include "labassist_secrets.h"
-#endif
-#ifndef LAB_WIFI_SSID
-#define LAB_WIFI_SSID ""
-#endif
-#ifndef LAB_WIFI_PASSWORD
-#define LAB_WIFI_PASSWORD ""
-#endif
-#ifndef LAB_MQTT_URI
-#define LAB_MQTT_URI "mqtt://192.168.3.19:1883"
-#endif
-#ifndef LAB_HMAC_HEX
-#define LAB_HMAC_HEX ""
-#endif
-#ifndef LAB_MQTT_USER
-#define LAB_MQTT_USER ""
-#endif
-#ifndef LAB_MQTT_PASSWORD
-#define LAB_MQTT_PASSWORD ""
-#endif
-#ifndef LAB_NTP_SERVER
-#define LAB_NTP_SERVER "pool.ntp.org"
-#endif
+const char *WIFI_SSID = "WIFI";
+const char *WIFI_PASSWORD = "CLAVE";
+const char *MQTT_HOST = "10.20.136.240"; // IP del computador con Docker
+const uint16_t MQTT_PORT = 1883;
 
-constexpr char LECTOR[] = "esp32-as608-01";
-constexpr char COMANDOS[] = "labassist/biometria/esp32-as608-01/comandos";
-constexpr char EVENTOS[] = "labassist/biometria/esp32-as608-01/eventos";
-constexpr char RESPUESTAS[] = "labassist/biometria/esp32-as608-01/respuestas";
-constexpr uint16_t MAX_SLOT = 300;
-constexpr uint32_t SONDEO_MS = 100;
-constexpr uint32_t REINTENTO_MS = 2500;
-constexpr size_t MAX_MENSAJE = 1200;
-constexpr uint8_t SENSOR_SIN_MODELO = 0x23;
-constexpr uint8_t SENSOR_LEER_INDICE = 0x1f;
+const char* MQTT_USER = "";
+const char* MQTT_PASSWORD = "";
 
-enum class Modo { IDLE, ENROLLING, IDENTIFYING, WAITING_AUTH };
-enum class Fase { PRIMERA, RETIRAR, SEGUNDA };
-enum class Disponibilidad { LIBRE, OCUPADO, INCIERTO };
+const char* DISPOSITIVO_ID = "esp32-as608-01";
 
-struct Mensaje {
-  bool comando;
-  size_t longitud;
-  char cuerpo[MAX_MENSAJE];
-};
-struct Orden {
-  String id;
-  uint16_t slot = 0;
-  int64_t vence = 0;
-};
-struct Pendiente {
-  Orden orden;
-  String evento;
-  String cuerpo;
-  uint32_t ultimoEnvio = 0;
-  int64_t limite = 0;
-};
-struct CapturaVista {
-  int64_t vence;
-  char id[65];
-};
+const char* TOPIC_COMANDOS =
+    "labassist/biometria/esp32-as608-01/comandos";
+
+const char* TOPIC_EVENTOS =
+    "labassist/biometria/esp32-as608-01/eventos";
+
+const char* TOPIC_RESPUESTAS =
+    "labassist/biometria/esp32-as608-01/respuestas";
+
+// =====================================================
+// CONFIGURACION AS608
+// =====================================================
+
+const int PIN_RX = 27;
+const int PIN_TX = 26;
+
+const uint32_t BAUD_SENSOR = 57600;
+const uint16_t CAPACIDAD_MAXIMA = 300;
 
 HardwareSerial sensorSerial(2);
-Adafruit_Fingerprint finger(&sensorSerial);
-Preferences memoria;
-CapturaVista capturasVistas[32]{};
-CapturaVista modosVistos[16]{};
-QueueHandle_t bandeja = nullptr;
-esp_mqtt_client_handle_t mqtt = nullptr;
-std::atomic<bool> mqttListo{false};
-uint8_t clave[32];
-uint8_t indice[64]{};
-bool sensorListo = false;
-bool indiceValido = false;
-bool memoriaLista = false;
-bool dedoRetirado = false;
-bool estadoAnterior = false;
-bool conexionAnterior = false;
-uint16_t capacidad = 0;
+Adafruit_Fingerprint sensor(&sensorSerial);
+
+WiFiClient red;
+PubSubClient mqtt(red);
+
+// =====================================================
+// VARIABLES DE CONTROL
+// =====================================================
+
+bool sensorDisponible = false;
+bool inventarioValido = false;
+
+bool slotsOcupados[CAPACIDAD_MAXIMA + 1] = {};
+
+uint16_t capacidad = CAPACIDAD_MAXIMA;
+
 uint32_t ultimoEstado = 0;
-uint32_t ultimoSondeo = 0;
-uint32_t ultimoSensor = 0;
-uint32_t ultimoWifi = 0;
-uint32_t inicioFase = 0;
-Modo modo = Modo::IDLE;
-Fase fase = Fase::PRIMERA;
-Orden captura;
-Orden identificacion;
-Pendiente resultadoCaptura;
-Pendiente autorizacion;
+uint32_t ultimoIntentoMQTT = 0;
+uint32_t ultimoIntentoWiFi = 0;
+uint32_t ultimaLectura = 0;
+uint32_t ultimoReenvio = 0;
 
-bool intervalo(uint32_t desde, uint32_t plazo) { return millis() - desde >= plazo; }
+const uint32_t INTERVALO_ESTADO = 5000;
+const uint32_t INTERVALO_RECONEXION = 3000;
 
-int64_t ahora() {
-  timeval reloj{};
-  gettimeofday(&reloj, nullptr);
-  if (reloj.tv_sec < 1704067200) return 0;
-  return int64_t(reloj.tv_sec) * 1000 + reloj.tv_usec / 1000;
+bool estadoPendiente = true;
+bool esperarRetiro = false;
+
+// Enrolamiento
+
+String capturaId = "";
+uint16_t slotCaptura = 0;
+uint64_t venceCaptura = 0;
+
+String resultadoPendiente = "";
+String capturaResultado = "";
+uint16_t slotResultado = 0;
+
+// Identificacion y asistencia
+
+String modoId = "";
+String modoDetenido = "";
+
+String eventoAsistencia = "";
+String asistenciaPendiente = "";
+
+uint64_t venceModo = 0;
+uint64_t venceAsistencia = 0;
+
+uint32_t ultimoEnvioAsistencia = 0;
+
+enum FaseCaptura {
+  SIN_CAPTURA,
+  PRIMERA_HUELLA,
+  RETIRAR_DEDO,
+  SEGUNDA_HUELLA
+};
+
+FaseCaptura fase = SIN_CAPTURA;
+
+const char BASE64[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    "abcdefghijklmnopqrstuvwxyz"
+    "0123456789+/";
+
+// =====================================================
+// RELOJ NTP
+// =====================================================
+
+uint64_t ahoraMs() {
+  struct timeval tv;
+  gettimeofday(&tv, nullptr);
+
+  return ((uint64_t)tv.tv_sec * 1000ULL)
+       + ((uint64_t)tv.tv_usec / 1000ULL);
 }
 
-int64_t fechaUtc(const char *valor) {
+bool relojValido() {
+  return time(nullptr) > 1700000000;
+}
+
+uint64_t convertirFecha(const char* valor) {
+
   if (!valor) return 0;
-  const size_t longitud = strlen(valor);
-  if (longitud != 20 && longitud != 24) return 0;
-  if (valor[4] != '-' || valor[7] != '-' || valor[10] != 'T' || valor[13] != ':' ||
-      valor[16] != ':' || valor[longitud - 1] != 'Z' || (longitud == 24 && valor[19] != '.')) return 0;
-  for (size_t i = 0; i < longitud - 1; ++i) {
-    if (i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i == 19) continue;
-    if (valor[i] < '0' || valor[i] > '9') return 0;
+
+  size_t longitud = strlen(valor);
+
+  if (longitud != 20 && longitud != 24) {
+    return 0;
   }
-  auto dos = [valor](size_t i) { return (valor[i] - '0') * 10 + valor[i + 1] - '0'; };
-  const int anio = 100 * dos(0) + dos(2);
-  const int mes = dos(5), dia = dos(8);
-  const int hora = dos(11), minuto = dos(14), segundo = dos(17);
-  if (anio < 2024 || anio > 2099 || mes < 1 || mes > 12 || hora > 23 || minuto > 59 || segundo > 59) return 0;
-  const int diasMes[]{31, 28 + (anio % 4 == 0), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-  if (dia < 1 || dia > diasMes[mes - 1]) return 0;
+
+  if (valor[4] != '-' ||
+      valor[7] != '-' ||
+      valor[10] != 'T' ||
+      valor[13] != ':' ||
+      valor[16] != ':' ||
+      valor[longitud - 1] != 'Z' ||
+      (longitud == 24 && valor[19] != '.')) {
+    return 0;
+  }
+
+  for (size_t i = 0; i < longitud - 1; i++) {
+
+    if (i == 4 || i == 7 || i == 10 ||
+        i == 13 || i == 16 || i == 19) {
+      continue;
+    }
+
+    if (valor[i] < '0' || valor[i] > '9') {
+      return 0;
+    }
+  }
+
+  auto dos = [valor](size_t i) {
+    return (valor[i] - '0') * 10
+         + valor[i + 1] - '0';
+  };
+
+  int anio = 100 * dos(0) + dos(2);
+  int mes = dos(5);
+  int dia = dos(8);
+
+  int hora = dos(11);
+  int minuto = dos(14);
+  int segundo = dos(17);
+
+  if (anio < 2024 || anio > 2099 ||
+      mes < 1 || mes > 12 ||
+      hora > 23 || minuto > 59 ||
+      segundo > 59) {
+    return 0;
+  }
+
+  int diasMes[] = {
+    31, 28 + (anio % 4 == 0),
+    31, 30, 31, 30,
+    31, 31, 30, 31, 30, 31
+  };
+
+  if (dia < 1 || dia > diasMes[mes - 1]) {
+    return 0;
+  }
+
   int dias = dia - 1;
-  for (int y = 1970; y < anio; ++y) dias += 365 + (y % 4 == 0);
-  for (int m = 1; m < mes; ++m) dias += diasMes[m - 1];
-  const int ms = longitud == 24 ? dos(20) * 10 + valor[22] - '0' : 0;
-  return (((int64_t(dias) * 24 + hora) * 60 + minuto) * 60 + segundo) * 1000 + ms;
-}
 
-int digitoHex(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-}
-
-bool decodificarHex(const char *hex, uint8_t *salida) {
-  if (!hex || strlen(hex) != 64) return false;
-  for (size_t i = 0; i < 32; ++i) {
-    const int a = digitoHex(hex[2 * i]), b = digitoHex(hex[2 * i + 1]);
-    if (a < 0 || b < 0) return false;
-    if (salida) salida[i] = uint8_t(a * 16 + b);
+  for (int y = 1970; y < anio; y++) {
+    dias += 365 + (y % 4 == 0);
   }
-  return true;
-}
 
-bool calcularFirma(const char *topico, const char *datos, size_t longitud, uint8_t salida[32]) {
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  const auto *algoritmo = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  const bool ok = mbedtls_md_setup(&ctx, algoritmo, 1) == 0 &&
-                  mbedtls_md_hmac_starts(&ctx, clave, sizeof(clave)) == 0 &&
-                  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const uint8_t *>(topico), strlen(topico)) == 0 &&
-                  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const uint8_t *>("\n"), 1) == 0 &&
-                  mbedtls_md_hmac_update(&ctx, reinterpret_cast<const uint8_t *>(datos), longitud) == 0 &&
-                  mbedtls_md_hmac_finish(&ctx, salida) == 0;
-  mbedtls_md_free(&ctx);
-  return ok;
-}
-
-bool espacioJson(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
-
-bool objetoEstricto(JsonDocument &doc, const char *texto, size_t longitud) {
-  if (deserializeJson(doc, texto, longitud, DeserializationOption::NestingLimit(3)) ||
-      !doc.is<JsonObject>()) return false;
-  size_t claves = 0;
-  int nivel = 0;
-  bool cadena = false, escape = false, cerrado = false;
-  for (size_t i = 0; i < longitud; ++i) {
-    const char c = texto[i];
-    if (cerrado && !espacioJson(c)) return false;
-    if (escape) { escape = false; continue; }
-    if (cadena && c == '\\') { escape = true; continue; }
-    if (c == '"') { cadena = !cadena; continue; }
-    if (cadena) continue;
-    if (c == '{' || c == '[') ++nivel;
-    if (c == '}' || c == ']') cerrado = --nivel == 0;
-    if (c == ':' && nivel == 1) ++claves;
+  for (int m = 1; m < mes; m++) {
+    dias += diasMes[m - 1];
   }
-  return cerrado && claves == doc.size();
+
+  int ms = longitud == 24
+      ? dos(20) * 10 + valor[22] - '0'
+      : 0;
+
+  return (((uint64_t(dias) * 24 + hora)
+          * 60 + minuto)
+          * 60 + segundo) * 1000ULL + ms;
 }
 
-const char *cadenaExacta(JsonVariantConst valor) {
-  const JsonString s = valor.as<JsonString>();
-  return !s.isNull() && strlen(s.c_str()) == s.size() ? s.c_str() : nullptr;
-}
+// =====================================================
+// COMUNICACION CON EL SENSOR
+// =====================================================
 
-bool leerFirmado(const char *topico, const char *cuerpo, size_t longitud, JsonDocument &interior) {
-  JsonDocument sobre;
-  if (!objetoEstricto(sobre, cuerpo, longitud)) return false;
-  const JsonObjectConst objeto = sobre.as<JsonObjectConst>();
-  const JsonString datos = objeto["datos"].as<JsonString>();
-  const JsonString firma = objeto["firma"].as<JsonString>();
-  uint8_t recibida[32], esperada[32];
-  if (objeto.size() != 2 || datos.isNull() || firma.isNull() ||
-      strlen(datos.c_str()) != datos.size() || firma.size() != 64 ||
-      !decodificarHex(firma.c_str(), recibida) ||
-      !calcularFirma(topico, datos.c_str(), datos.size(), esperada)) return false;
-  volatile uint8_t diferencia = 0;
-  for (size_t i = 0; i < 32; ++i) diferencia = diferencia | (recibida[i] ^ esperada[i]);
-  if (diferencia || !objetoEstricto(interior, datos.c_str(), datos.size())) return false;
-  const char *identidad = cadenaExacta(interior["dispositivo_id"]);
-  return identidad && !strcmp(identidad, LECTOR);
-}
+bool leerExacto(
+    uint8_t* destino,
+    size_t cantidad,
+    uint32_t limite
+) {
 
-String eventoFirmado(JsonDocument &evento) {
-  evento["dispositivo_id"] = LECTOR;
-  String datos;
-  if (evento.overflowed() || !serializeJson(evento, datos)) return "";
-  uint8_t digest[32];
-  if (!calcularFirma(EVENTOS, datos.c_str(), datos.length(), digest)) return "";
-  char firma[65];
-  for (size_t i = 0; i < 32; ++i) snprintf(firma + 2 * i, 3, "%02x", digest[i]);
-  JsonDocument sobre;
-  sobre["datos"] = datos;
-  sobre["firma"] = firma;
-  String salida;
-  if (!sobre.overflowed()) serializeJson(sobre, salida);
-  mbedtls_platform_zeroize(datos.begin(), datos.length());
-  return salida;
-}
-
-bool publicar(const String &cuerpo) {
-  return mqttListo && cuerpo.length() &&
-         esp_mqtt_client_enqueue(mqtt, EVENTOS, cuerpo.c_str(), cuerpo.length(), 1, 0, true) >= 0;
-}
-
-void eventoMqtt(void *, esp_event_base_t, int32_t evento, void *datos) {
-  auto *e = static_cast<esp_mqtt_event_handle_t>(datos);
-  static Mensaje parcial{};
-  static size_t recibido = 0;
-  static bool aceptando = false;
-  static int comandosAck = -1, respuestasAck = -1;
-  if (evento == MQTT_EVENT_CONNECTED) {
-    comandosAck = esp_mqtt_client_subscribe(mqtt, COMANDOS, 1);
-    respuestasAck = esp_mqtt_client_subscribe(mqtt, RESPUESTAS, 1);
-  } else if (evento == MQTT_EVENT_SUBSCRIBED) {
-    if (e->msg_id == comandosAck) comandosAck = -2;
-    if (e->msg_id == respuestasAck) respuestasAck = -2;
-    mqttListo = comandosAck == -2 && respuestasAck == -2;
-  } else if (evento == MQTT_EVENT_DISCONNECTED) {
-    mqttListo = false;
-    aceptando = false;
-    xQueueReset(bandeja);
-  } else if (evento == MQTT_EVENT_DATA) {
-    if (e->current_data_offset == 0) {
-      const bool comando = e->topic_len == sizeof(COMANDOS) - 1 && !memcmp(e->topic, COMANDOS, e->topic_len);
-      const bool respuesta = e->topic_len == sizeof(RESPUESTAS) - 1 && !memcmp(e->topic, RESPUESTAS, e->topic_len);
-      aceptando = mqttListo && !e->retain && (comando || respuesta) &&
-                  e->total_data_len > 0 && e->total_data_len < int(MAX_MENSAJE);
-      parcial.comando = comando;
-      parcial.longitud = aceptando ? e->total_data_len : 0;
-      recibido = 0;
-    }
-    if (!aceptando || size_t(e->current_data_offset) != recibido || e->data_len < 0 ||
-        size_t(e->data_len) > parcial.longitud - recibido) {
-      aceptando = false;
-      return;
-    }
-    memcpy(parcial.cuerpo + recibido, e->data, e->data_len);
-    recibido += e->data_len;
-    if (recibido == parcial.longitud) {
-      parcial.cuerpo[recibido] = '\0';
-      xQueueSend(bandeja, &parcial, 0);
-      aceptando = false;
-    }
-  }
-}
-
-bool iniciarMqtt() {
-  esp_mqtt_client_config_t config{};
-  config.broker.address.uri = LAB_MQTT_URI;
-#ifdef LAB_MQTT_CA_PEM
-  config.broker.verification.certificate = LAB_MQTT_CA_PEM;
-#endif
-  config.credentials.client_id = LECTOR;
-  config.credentials.username = LAB_MQTT_USER;
-  config.credentials.authentication.password = LAB_MQTT_PASSWORD;
-  config.network.reconnect_timeout_ms = 3000;
-  config.network.timeout_ms = 4000;
-  config.buffer.size = 2048;
-  config.outbox.limit = 16384;
-  mqtt = esp_mqtt_client_init(&config);
-  if (!mqtt) return false;
-  if (esp_mqtt_client_register_event(mqtt, MQTT_EVENT_ANY, eventoMqtt, nullptr) == ESP_OK &&
-      esp_mqtt_client_start(mqtt) == ESP_OK) return true;
-  esp_mqtt_client_destroy(mqtt);
-  mqtt = nullptr;
-  return false;
-}
-
-bool leerExacto(uint8_t *destino, size_t cantidad, uint32_t inicio, uint32_t limite) {
   size_t leidos = 0;
-  while (leidos < cantidad && !intervalo(inicio, limite)) {
-    const int byte = sensorSerial.read();
-    if (byte >= 0) destino[leidos++] = uint8_t(byte);
-    else delay(1);
+  uint32_t inicio = millis();
+
+  while (leidos < cantidad &&
+         millis() - inicio < limite) {
+
+    if (sensorSerial.available()) {
+      destino[leidos++] = sensorSerial.read();
+    } else {
+      delay(1);
+    }
   }
+
   return leidos == cantidad;
 }
 
-bool leerPaquete(uint8_t &tipo, uint8_t *datos, size_t maximo, uint16_t &longitud,
-                 uint32_t inicio, uint32_t limite) {
-  uint8_t cabecera[9];
-  if (!leerExacto(cabecera, sizeof(cabecera), inicio, limite) ||
-      cabecera[0] != 0xef || cabecera[1] != 0x01) return false;
-  for (uint8_t i = 0; i < 4; ++i) {
-    if (cabecera[2 + i] != uint8_t(finger.device_addr >> (24 - 8 * i))) return false;
+bool leerPaquete(
+    uint8_t& tipo,
+    uint8_t* datos,
+    uint16_t& longitud
+) {
+
+  uint8_t byte;
+  uint32_t inicio = millis();
+
+  do {
+
+    if (!leerExacto(&byte, 1, 500)) {
+      return false;
+    }
+
+    if (millis() - inicio > 1000) {
+      return false;
+    }
+
+  } while (byte != 0xEF);
+
+  uint8_t siguiente;
+
+  if (!leerExacto(&siguiente, 1, 500) ||
+      siguiente != 0x01) {
+    return false;
   }
-  tipo = cabecera[6];
-  const uint16_t bytes = uint16_t(cabecera[7]) * 256 + cabecera[8];
-  if (bytes < 2 || size_t(bytes - 2) > maximo) return false;
-  longitud = bytes - 2;
+
+  uint8_t direccion[4];
+  uint8_t longitudBytes[2];
+
+  if (!leerExacto(direccion, 4, 500)) return false;
+  if (!leerExacto(&tipo, 1, 500)) return false;
+  if (!leerExacto(longitudBytes, 2, 500)) return false;
+
+  uint16_t longitudPaquete =
+      ((uint16_t)longitudBytes[0] << 8)
+      | longitudBytes[1];
+
+  if (longitudPaquete < 2 ||
+      longitudPaquete - 2 > 256) {
+    return false;
+  }
+
+  longitud = longitudPaquete - 2;
+
+  if (!leerExacto(datos, longitud, 1500)) {
+    return false;
+  }
+
   uint8_t checksum[2];
-  if (!leerExacto(datos, longitud, inicio, limite) || !leerExacto(checksum, 2, inicio, limite)) return false;
-  uint16_t suma = tipo + cabecera[7] + cabecera[8];
-  for (uint16_t i = 0; i < longitud; ++i) suma += datos[i];
-  return suma == uint16_t(checksum[0]) * 256 + checksum[1];
+
+  if (!leerExacto(checksum, 2, 500)) {
+    return false;
+  }
+
+  uint16_t esperado =
+      tipo + longitudBytes[0] + longitudBytes[1];
+
+  for (uint16_t i = 0; i < longitud; i++) {
+    esperado += datos[i];
+  }
+
+  uint16_t recibido =
+      ((uint16_t)checksum[0] << 8) | checksum[1];
+
+  return esperado == recibido;
 }
 
-bool comandoSensor(uint8_t *comando, uint8_t longitud, uint8_t *respuesta, size_t maximo, uint16_t &leidos) {
-  while (sensorSerial.available()) sensorSerial.read();
-  Adafruit_Fingerprint_Packet paquete(FINGERPRINT_COMMANDPACKET, longitud, comando);
-  finger.writeStructuredPacket(paquete);
-  uint8_t tipo;
-  return leerPaquete(tipo, respuesta, maximo, leidos, millis(), 1500) &&
-         tipo == FINGERPRINT_ACKPACKET && leidos > 0;
-}
+// =====================================================
+// INVENTARIO REAL DE SLOTS
+// =====================================================
 
-bool leerIndice(uint8_t pagina, uint8_t *destino) {
-  uint8_t comando[]{SENSOR_LEER_INDICE, pagina};
-  uint8_t respuesta[33];
-  uint16_t leidos;
-  if (!comandoSensor(comando, sizeof(comando), respuesta, sizeof(respuesta), leidos) ||
-      leidos != sizeof(respuesta) || respuesta[0] != FINGERPRINT_OK) return false;
-  memcpy(destino, respuesta + 1, 32);
+bool actualizarInventario() {
+
+  bool nuevoInventario[CAPACIDAD_MAXIMA + 1] = {};
+
+  uint8_t paginas = capacidad / 256 + 1;
+
+  for (uint8_t pagina = 0; pagina < paginas; pagina++) {
+
+    uint8_t comando[] = {
+      0xEF, 0x01,
+      0xFF, 0xFF, 0xFF, 0xFF,
+      0x01,
+      0x00, 0x04,
+      0x1F,
+      pagina,
+      0x00,
+      (uint8_t)(0x24 + pagina)
+    };
+
+    while (sensorSerial.available()) {
+      sensorSerial.read();
+    }
+
+    sensorSerial.write(comando, sizeof(comando));
+    sensorSerial.flush();
+
+    uint8_t tipo;
+    uint8_t datos[256];
+    uint16_t longitud;
+
+    if (!leerPaquete(tipo, datos, longitud) ||
+        tipo != 0x07 ||
+        longitud != 33 ||
+        datos[0] != 0x00) {
+
+      inventarioValido = false;
+
+      Serial.println(
+          "ERROR: No se pudo consultar inventario AS608"
+      );
+
+      return false;
+    }
+
+    for (uint16_t i = 0; i < 256; i++) {
+
+      uint16_t slot = pagina * 256 + i;
+
+      if (slot >= 1 && slot <= capacidad) {
+
+        nuevoInventario[slot] =
+            (datos[1 + i / 8] & (1 << (i % 8))) != 0;
+      }
+    }
+  }
+
+  memcpy(
+      slotsOcupados,
+      nuevoInventario,
+      sizeof(slotsOcupados)
+  );
+
+  inventarioValido = true;
+  estadoPendiente = true;
+
+  Serial.println("Inventario AS608 actualizado");
+
   return true;
 }
 
-bool ocupadoEn(const uint8_t *mapa, uint16_t slot) {
-  return (mapa[slot / 8] & (1U << (slot % 8))) != 0;
-}
+// =====================================================
+// CODIFICACION BASE64
+// =====================================================
 
-bool actualizarIndice() {
-  indiceValido = sensorListo && leerIndice(0, indice) &&
-                 (capacidad < 256 || leerIndice(1, indice + 32));
-  return indiceValido;
-}
+String codificarBase64(
+    const uint8_t* datos,
+    size_t cantidad
+) {
 
-Disponibilidad verificarSlot(uint16_t slot, bool verificarCarga) {
-  uint8_t pagina[32];
-  if (!leerIndice(slot / 256, pagina)) return Disponibilidad::INCIERTO;
-  if (ocupadoEn(pagina, slot % 256)) return Disponibilidad::OCUPADO;
-  if (!verificarCarga) return Disponibilidad::LIBRE;
-  const uint8_t carga = finger.loadModel(slot);
-  if (carga == FINGERPRINT_OK) return Disponibilidad::OCUPADO;
-  // BADLOCATION, errores UART/flash y códigos desconocidos no prueban que sea libre.
-  return carga == FINGERPRINT_DBRANGEFAIL || carga == SENSOR_SIN_MODELO
-      ? Disponibilidad::LIBRE : Disponibilidad::INCIERTO;
-}
+  String salida;
 
-uint8_t buscarRango(uint16_t inicio, uint16_t cantidad, uint16_t &slot) {
-  uint8_t orden[]{FINGERPRINT_HISPEEDSEARCH, 1, uint8_t(inicio >> 8), uint8_t(inicio),
-                  uint8_t(cantidad >> 8), uint8_t(cantidad)};
-  uint8_t respuesta[5];
-  uint16_t leidos;
-  if (!comandoSensor(orden, sizeof(orden), respuesta, sizeof(respuesta), leidos)) return FINGERPRINT_PACKETRECIEVEERR;
-  if (respuesta[0] != FINGERPRINT_OK) return respuesta[0];
-  if (leidos != sizeof(respuesta)) return FINGERPRINT_PACKETRECIEVEERR;
-  slot = uint16_t(respuesta[1]) * 256 + respuesta[2];
-  return slot >= inicio && uint32_t(slot) < uint32_t(inicio) + cantidad
-      ? FINGERPRINT_OK : FINGERPRINT_PACKETRECIEVEERR;
-}
+  salida.reserve(((cantidad + 2) / 3) * 4);
 
-uint8_t fingerFastSearch(uint16_t &slot) {
-  // La versión Adafruit instalada limita fingerFastSearch() a 0xA3 posiciones.
-  // Se usa el mismo comando de búsqueda rápida con el rango real del AS608.
-  const uint8_t resultado = buscarRango(0, finger.capacity, slot);
-  if (resultado == FINGERPRINT_NOTFOUND && capacidad == finger.capacity &&
-      indiceValido && ocupadoEn(indice, capacidad)) return buscarRango(capacidad, 1, slot);
-  return resultado;
-}
+  for (size_t i = 0; i < cantidad; i += 3) {
 
-bool descargarPlantilla(String &plantilla) {
-  if (finger.getModel() != FINGERPRINT_OK) return false;
-  uint8_t bytes[1024]{};
-  uint8_t paquete[256]{};
-  uint8_t base64[1370]{};
-  size_t total = 0, codificados = 0;
-  bool completa = false;
-  const uint32_t inicio = millis();
-  while (!completa && !intervalo(inicio, 5000)) {
-    uint8_t tipo;
-    uint16_t longitud;
-    if (!leerPaquete(tipo, paquete, sizeof(paquete), longitud, inicio, 5000) ||
-        (tipo != FINGERPRINT_DATAPACKET && tipo != FINGERPRINT_ENDDATAPACKET) ||
-        longitud == 0 || total + longitud > sizeof(bytes)) break;
-    memcpy(bytes + total, paquete, longitud);
-    total += longitud;
-    completa = tipo == FINGERPRINT_ENDDATAPACKET;
-  }
-  bool ok = completa && mbedtls_base64_encode(base64, sizeof(base64), &codificados, bytes, total) == 0;
-  if (ok) ok = plantilla.concat(reinterpret_cast<const char *>(base64), codificados);
-  mbedtls_platform_zeroize(bytes, sizeof(bytes));
-  mbedtls_platform_zeroize(paquete, sizeof(paquete));
-  mbedtls_platform_zeroize(base64, sizeof(base64));
-  return ok;
-}
+    uint32_t valor = (uint32_t)datos[i] << 16;
 
-bool iniciarSensor() {
-  const uint32_t velocidades[]{57600, 9600, 115200, 19200};
-  for (const auto baud : velocidades) {
-    sensorSerial.end();
-    sensorSerial.begin(baud, SERIAL_8N1, 27, 26);
-    delay(120);
-    if (!finger.verifyPassword()) continue;
-    if (finger.getParameters() != FINGERPRINT_OK || finger.capacity == 0) continue;
-    capacidad = min(finger.capacity, MAX_SLOT);
-    Serial.printf("AS608 conectado a %lu baudios. Capacidad: %u\n", (unsigned long)baud, finger.capacity);
-    return true;
-  }
-  Serial.println("AS608 sin respuesta o sin parámetros válidos");
-  return false;
-}
-
-bool vigente(int64_t vence) {
-  const int64_t instante = ahora();
-  return instante && vence > instante;
-}
-
-void regresar() {
-  modo = vigente(identificacion.vence) ? Modo::IDENTIFYING : Modo::IDLE;
-  dedoRetirado = false;
-}
-
-void limpiar(Pendiente &p) {
-  if (p.cuerpo.length()) mbedtls_platform_zeroize(p.cuerpo.begin(), p.cuerpo.length());
-  p = Pendiente{};
-}
-
-void enviarPendiente(Pendiente &p, bool inmediato = false) {
-  if (p.cuerpo.length() && vigente(p.limite) && (inmediato || intervalo(p.ultimoEnvio, REINTENTO_MS))) {
-    p.ultimoEnvio = millis();
-    publicar(p.cuerpo);
-  }
-}
-
-String cuerpoCaptura(const Orden &orden, const char *codigo, const String &plantilla = String()) {
-  JsonDocument evento;
-  evento["operacion"] = "RESULTADO_ENROLAR";
-  evento["captura_id"] = orden.id;
-  evento["slot"] = orden.slot;
-  evento["resultado"] = codigo ? "ERROR" : "OK";
-  if (codigo) evento["codigo"] = codigo;
-  else evento["plantilla"] = plantilla.c_str();
-  return eventoFirmado(evento);
-}
-
-void terminarCaptura(const char *codigo, const String &plantilla = String()) {
-  resultadoCaptura.orden = captura;
-  resultadoCaptura.limite = captura.vence;
-  resultadoCaptura.cuerpo = cuerpoCaptura(captura, codigo, plantilla);
-  captura = Orden{};
-  regresar();
-  enviarPendiente(resultadoCaptura, true);
-  if (codigo) Serial.printf("Enrolamiento rechazado: %s\n", codigo);
-}
-
-void avanzarCaptura() {
-  if (!vigente(captura.vence)) {
-    captura = Orden{};
-    regresar();
-    Serial.println("Enrolamiento vencido");
-    return;
-  }
-  if (intervalo(inicioFase, 25000)) {
-    terminarCaptura("CAPTURA_FALLIDA");
-    return;
-  }
-  const uint8_t imagen = finger.getImage();
-  if (imagen != FINGERPRINT_OK && imagen != FINGERPRINT_NOFINGER) {
-    terminarCaptura("CAPTURA_FALLIDA");
-    return;
-  }
-  if (fase == Fase::RETIRAR) {
-    if (imagen == FINGERPRINT_NOFINGER) {
-      fase = Fase::SEGUNDA;
-      inicioFase = millis();
-      Serial.println("Coloca el mismo dedo otra vez");
+    if (i + 1 < cantidad) {
+      valor |= (uint32_t)datos[i + 1] << 8;
     }
+
+    if (i + 2 < cantidad) {
+      valor |= datos[i + 2];
+    }
+
+    salida += BASE64[(valor >> 18) & 0x3F];
+    salida += BASE64[(valor >> 12) & 0x3F];
+
+    salida += i + 1 < cantidad
+        ? BASE64[(valor >> 6) & 0x3F]
+        : '=';
+
+    salida += i + 2 < cantidad
+        ? BASE64[valor & 0x3F]
+        : '=';
+  }
+
+  return salida;
+}
+
+// =====================================================
+// DESCARGAR PLANTILLA COMPLETA
+// =====================================================
+
+bool descargarPlantilla(
+    uint16_t slot,
+    String& plantilla
+) {
+
+  if (sensor.loadModel(slot) != FINGERPRINT_OK) {
+    return false;
+  }
+
+  if (sensor.getModel() != FINGERPRINT_OK) {
+    return false;
+  }
+
+  uint8_t paquete[256];
+  uint8_t plantillaBytes[2048];
+
+  size_t total = 0;
+  bool paqueteFinal = false;
+
+  uint32_t inicio = millis();
+
+  while (millis() - inicio < 10000) {
+
+    uint16_t longitud;
+    uint8_t tipo;
+
+    if (!leerPaquete(tipo, paquete, longitud)) {
+      return false;
+    }
+
+    if (tipo != 0x02 && tipo != 0x08) {
+      return false;
+    }
+
+    if (total + longitud > sizeof(plantillaBytes)) {
+      return false;
+    }
+
+    memcpy(
+        plantillaBytes + total,
+        paquete,
+        longitud
+    );
+
+    total += longitud;
+
+    if (tipo == 0x08) {
+      paqueteFinal = true;
+      break;
+    }
+  }
+
+  if (!paqueteFinal || total == 0) {
+    return false;
+  }
+
+  plantilla = codificarBase64(plantillaBytes, total);
+
+  Serial.printf(
+      "Plantilla obtenida: %u bytes\n",
+      (unsigned int)total
+  );
+
+  return true;
+}
+
+// =====================================================
+// PUBLICAR MENSAJES MQTT
+// =====================================================
+
+bool publicarJson(JsonDocument& documento) {
+
+  if (!mqtt.connected()) return false;
+
+  String mensaje;
+  serializeJson(documento, mensaje);
+
+  return mqtt.publish(
+      TOPIC_EVENTOS,
+      mensaje.c_str(),
+      false
+  );
+}
+
+// =====================================================
+// PUBLICAR ESTADO DEL LECTOR
+// =====================================================
+
+void publicarEstado() {
+
+  if (!mqtt.connected()) return;
+
+  if (!relojValido()) {
+    Serial.println("Esperando sincronizacion NTP...");
     return;
   }
-  if (imagen == FINGERPRINT_NOFINGER) return;
-  if (finger.image2Tz(fase == Fase::PRIMERA ? 1 : 2) != FINGERPRINT_OK) {
-    terminarCaptura("CAPTURA_FALLIDA");
+
+  JsonDocument documento;
+
+  documento["operacion"] = "ESTADO";
+  documento["dispositivo_id"] = DISPOSITIVO_ID;
+  documento["emitido_en"] = ahoraMs();
+
+  bool listo = sensorDisponible
+            && inventarioValido
+            && fase == SIN_CAPTURA
+            && !asistenciaPendiente.length();
+
+  documento["listo"] = listo;
+
+  JsonArray slots =
+      documento["slots_ocupados"].to<JsonArray>();
+
+  uint16_t cantidad = 0;
+
+  for (uint16_t i = 1; i <= capacidad; i++) {
+
+    if (slotsOcupados[i]) {
+      slots.add(i);
+      cantidad++;
+    }
+  }
+
+  bool publicado = publicarJson(documento);
+
+  estadoPendiente = !publicado;
+
+  Serial.printf(
+      "ESTADO %s | listo=%s | slots=%u\n",
+      publicado ? "publicado" : "ERROR",
+      listo ? "true" : "false",
+      cantidad
+  );
+}
+
+// =====================================================
+// RESULTADO DEL ENROLAMIENTO
+// =====================================================
+
+void publicarResultado(
+    const String& id,
+    uint16_t slot,
+    bool correcto,
+    const String& plantilla,
+    const char* codigo
+) {
+
+  JsonDocument documento;
+
+  documento["operacion"] = "RESULTADO_ENROLAR";
+  documento["dispositivo_id"] = DISPOSITIVO_ID;
+  documento["captura_id"] = id;
+  documento["slot"] = slot;
+
+  if (correcto) {
+
+    documento["resultado"] = "OK";
+    documento["plantilla"] = plantilla;
+
+  } else {
+
+    documento["resultado"] = "ERROR";
+    documento["codigo"] = codigo;
+  }
+
+  resultadoPendiente = "";
+
+  serializeJson(documento, resultadoPendiente);
+
+  capturaResultado = id;
+  slotResultado = slot;
+
+  ultimoReenvio = millis();
+
+  bool publicado = mqtt.connected() &&
+      mqtt.publish(
+          TOPIC_EVENTOS,
+          resultadoPendiente.c_str(),
+          false
+      );
+
+  Serial.printf(
+      "RESULTADO_ENROLAR: %s | MQTT: %s\n",
+      correcto ? "OK" : codigo,
+      publicado ? "publicado" : "pendiente"
+  );
+}
+
+void finalizarCaptura(
+    bool correcto,
+    const String& plantilla,
+    const char* codigo
+) {
+
+  publicarResultado(
+      capturaId,
+      slotCaptura,
+      correcto,
+      plantilla,
+      codigo
+  );
+
+  fase = SIN_CAPTURA;
+
+  capturaId = "";
+  slotCaptura = 0;
+  venceCaptura = 0;
+
+  esperarRetiro = true;
+  estadoPendiente = true;
+
+  actualizarInventario();
+}
+
+// =====================================================
+// INICIAR ENROLAMIENTO
+// =====================================================
+
+void iniciarEnrolamiento(JsonDocument& documento) {
+
+  String id = documento["captura_id"] | "";
+  uint16_t slot = documento["slot"] | 0;
+
+  uint64_t vencimiento = convertirFecha(
+      documento["vence_en"] | ""
+  );
+
+  if (id.length() != 64 ||
+      slot == 0 ||
+      slot > capacidad ||
+      !relojValido() ||
+      vencimiento <= ahoraMs()) {
+
+    Serial.println("Orden ENROLAR invalida o vencida");
+
     return;
   }
-  if (fase == Fase::PRIMERA) {
-    uint16_t existente;
-    const uint8_t resultado = fingerFastSearch(existente);
-    if (resultado != FINGERPRINT_NOTFOUND) {
-      terminarCaptura(resultado == FINGERPRINT_OK ? "HUELLA_DUPLICADA" : "CAPTURA_FALLIDA");
+
+  if (id == capturaId && fase != SIN_CAPTURA) {
+    return;
+  }
+
+  if (id == capturaResultado &&
+      resultadoPendiente.length()) {
+
+    mqtt.publish(
+        TOPIC_EVENTOS,
+        resultadoPendiente.c_str(),
+        false
+    );
+
+    return;
+  }
+
+  if (fase != SIN_CAPTURA ||
+      asistenciaPendiente.length() ||
+      resultadoPendiente.length()) {
+
+    Serial.println("Sensor ocupado o resultado sin acuse");
+
+    return;
+  }
+
+  if (!sensorDisponible ||
+      !actualizarInventario()) {
+
+    publicarResultado(
+        id, slot, false, "", "CAPTURA_FALLIDA"
+    );
+
+    return;
+  }
+
+  if (slotsOcupados[slot]) {
+
+    publicarResultado(
+        id, slot, false, "", "SLOT_OCUPADO"
+    );
+
+    return;
+  }
+
+  capturaId = id;
+  slotCaptura = slot;
+  venceCaptura = vencimiento;
+
+  fase = PRIMERA_HUELLA;
+  estadoPendiente = true;
+
+  Serial.println();
+  Serial.println("===== ENROLAMIENTO INICIADO =====");
+
+  Serial.printf(
+      "Slot asignado por backend: %u\n",
+      slotCaptura
+  );
+
+  Serial.println("Coloca el dedo en el sensor...");
+}
+
+// =====================================================
+// PROCESAR ENROLAMIENTO
+// =====================================================
+
+void procesarEnrolamiento() {
+
+  if (fase == SIN_CAPTURA) return;
+
+  if (!relojValido() ||
+      ahoraMs() >= venceCaptura) {
+
+    Serial.println("Captura vencida");
+
+    finalizarCaptura(
+        false, "", "CAPTURA_FALLIDA"
+    );
+
+    return;
+  }
+
+  if (millis() - ultimaLectura < 150) return;
+
+  ultimaLectura = millis();
+
+  uint8_t resultado = sensor.getImage();
+
+  if (fase == RETIRAR_DEDO) {
+
+    if (resultado == FINGERPRINT_NOFINGER) {
+
+      fase = SEGUNDA_HUELLA;
+
+      Serial.println(
+          "Coloca el mismo dedo nuevamente..."
+      );
+
+    } else if (resultado != FINGERPRINT_OK) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+    }
+
+    return;
+  }
+
+  if (resultado == FINGERPRINT_NOFINGER) {
+    return;
+  }
+
+  if (resultado != FINGERPRINT_OK) {
+
+    finalizarCaptura(
+        false, "", "CAPTURA_FALLIDA"
+    );
+
+    return;
+  }
+
+  if (fase == PRIMERA_HUELLA) {
+
+    if (sensor.image2Tz(1) != FINGERPRINT_OK) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
       return;
     }
-    fase = Fase::RETIRAR;
-    inicioFase = millis();
-    Serial.println("Primera captura correcta. Retira el dedo");
+
+    // Verificar si la huella ya existe.
+
+    uint8_t busqueda = sensor.fingerFastSearch();
+
+    if (busqueda == FINGERPRINT_OK) {
+
+      finalizarCaptura(
+          false, "", "HUELLA_DUPLICADA"
+      );
+
+      return;
+    }
+
+    if (busqueda != FINGERPRINT_NOTFOUND) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
+      return;
+    }
+
+    fase = RETIRAR_DEDO;
+
+    Serial.println("Primera huella capturada");
+    Serial.println("Retira el dedo...");
+
     return;
   }
-  Serial.println("Segunda captura correcta");
-  if (finger.createModel() != FINGERPRINT_OK) {
-    terminarCaptura("CAPTURA_FALLIDA");
-    return;
-  }
-  const Disponibilidad disponible = verificarSlot(captura.slot, false);
-  if (disponible != Disponibilidad::LIBRE || !vigente(captura.vence)) {
-    terminarCaptura(disponible == Disponibilidad::OCUPADO ? "SLOT_OCUPADO" : "CAPTURA_FALLIDA");
-    return;
-  }
-  if (finger.storeModel(captura.slot) != FINGERPRINT_OK) {
-    terminarCaptura("CAPTURA_FALLIDA");
-    return;
-  }
-  // Se vuelve a leer el inventario después de cualquier escritura admitida.
-  indiceValido = false;
-  Serial.printf("Huella almacenada en slot %u\n", captura.slot);
-  String plantilla;
-  if (finger.loadModel(captura.slot) == FINGERPRINT_OK && descargarPlantilla(plantilla)) {
-    terminarCaptura(nullptr, plantilla);
-    mbedtls_platform_zeroize(plantilla.begin(), plantilla.length());
-  } else {
-    terminarCaptura("CAPTURA_FALLIDA");
+
+  if (fase == SEGUNDA_HUELLA) {
+
+    if (sensor.image2Tz(2) != FINGERPRINT_OK ||
+        sensor.createModel() != FINGERPRINT_OK) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
+      return;
+    }
+
+    // Verificar nuevamente el slot.
+
+    if (!actualizarInventario()) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
+      return;
+    }
+
+    if (slotsOcupados[slotCaptura]) {
+
+      finalizarCaptura(
+          false, "", "SLOT_OCUPADO"
+      );
+
+      return;
+    }
+
+    if (sensor.storeModel(slotCaptura)
+        != FINGERPRINT_OK) {
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
+      return;
+    }
+
+    slotsOcupados[slotCaptura] = true;
+
+    Serial.println("Huella almacenada en AS608");
+
+    String plantilla;
+
+    if (!descargarPlantilla(slotCaptura, plantilla)) {
+
+      Serial.println("ERROR: descarga de plantilla");
+
+      finalizarCaptura(
+          false, "", "CAPTURA_FALLIDA"
+      );
+
+      return;
+    }
+
+    Serial.println("Enrolamiento completado en sensor");
+
+    finalizarCaptura(true, plantilla, "");
   }
 }
 
-void avanzarIdentificacion() {
-  if (!vigente(identificacion.vence)) {
-    regresar();
+// =====================================================
+// VALIDAR IDENTIFICADOR DEL MODO
+// =====================================================
+
+bool idHex(const String& id) {
+
+  if (id.length() != 64) return false;
+
+  for (size_t i = 0; i < id.length(); i++) {
+
+    char c = id[i];
+
+    if (!((c >= '0' && c <= '9') ||
+          (c >= 'a' && c <= 'f'))) {
+
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// =====================================================
+// LIMPIAR EVENTO DE ASISTENCIA
+// =====================================================
+
+void limpiarAsistencia() {
+
+  asistenciaPendiente = "";
+  eventoAsistencia = "";
+
+  venceAsistencia = 0;
+
+  esperarRetiro = true;
+  estadoPendiente = true;
+}
+
+// =====================================================
+// DETENER IDENTIFICACION
+// =====================================================
+
+void detenerIdentificacion() {
+
+  modoDetenido = modoId;
+
+  modoId = "";
+  venceModo = 0;
+
+  limpiarAsistencia();
+
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("MODO DE IDENTIFICACION FINALIZADO");
+  Serial.println("================================");
+}
+
+// =====================================================
+// ACTIVAR IDENTIFICACION BIOMETRICA
+// =====================================================
+
+void iniciarIdentificacion(JsonDocument& documento) {
+
+  String id = documento["modo_id"] | "";
+
+  uint64_t vencimiento = convertirFecha(
+      documento["vence_en"] | ""
+  );
+
+  uint64_t ahora = ahoraMs();
+
+  if (!idHex(id) ||
+      !relojValido() ||
+      vencimiento <= ahora ||
+      vencimiento - ahora > 915000ULL) {
+
+    Serial.println("IDENTIFICAR invalido o vencido");
+
     return;
   }
-  const uint8_t imagen = finger.getImage();
-  if (imagen == FINGERPRINT_NOFINGER) {
-    dedoRetirado = true;
+
+  // No reiniciar el plazo cuando el backend
+  // reenvia el mismo modo.
+
+  if (id == modoId || id == modoDetenido) {
     return;
   }
-  if (imagen != FINGERPRINT_OK || !dedoRetirado || !mqttListo || !indiceValido) return;
-  dedoRetirado = false;
-  uint16_t slot;
-  if (finger.image2Tz(1) != FINGERPRINT_OK) {
-    Serial.println("No se pudo procesar la imagen");
-    return;
-  }
-  const uint8_t resultado = fingerFastSearch(slot);
-  if (resultado != FINGERPRINT_OK || slot == 0 || slot > capacidad) {
-    Serial.println(resultado == FINGERPRINT_NOTFOUND || resultado == FINGERPRINT_OK
-                       ? "Huella sin coincidencia utilizable" : "Error en la búsqueda del AS608");
-    return;
-  }
+
+  limpiarAsistencia();
+
+  modoId = id;
+  venceModo = vencimiento;
+
+  Serial.println();
+  Serial.println("================================");
+  Serial.println("IDENTIFICACION ACTIVADA");
+  Serial.println("================================");
+
+  Serial.println("Retira el dedo del sensor");
+  Serial.println("Esperando huellas de estudiantes...");
+
+  Serial.printf(
+      "Tiempo restante: %llu segundos\n",
+      (unsigned long long)((venceModo - ahora) / 1000)
+  );
+}
+
+// =====================================================
+// GENERAR IDENTIFICADOR DEL EVENTO
+// =====================================================
+
+String generarEventoId() {
+
   char id[33];
-  for (size_t i = 0; i < 4; ++i) snprintf(id + i * 8, 9, "%08lx", (unsigned long)esp_random());
-  JsonDocument evento;
-  evento["operacion"] = "IDENTIFICACION";
-  evento["modo_id"] = identificacion.id;
-  evento["evento_id"] = id;
-  evento["slot"] = slot;
-  autorizacion.orden = identificacion;
-  autorizacion.evento = id;
-  autorizacion.cuerpo = eventoFirmado(evento);
-  autorizacion.limite = min(identificacion.vence, ahora() + 15000);
-  modo = Modo::WAITING_AUTH;
-  Serial.printf("Huella identificada en slot %u. Esperando al backend\n", slot);
-  enviarPendiente(autorizacion, true);
+
+  for (size_t i = 0; i < 4; i++) {
+
+    snprintf(
+        id + i * 8,
+        9,
+        "%08lx",
+        (unsigned long)esp_random()
+    );
+  }
+
+  return String(id);
 }
 
-template <size_t N>
-bool yaVista(const CapturaVista (&historial)[N], const char *id) {
-  const int64_t instante = ahora();
-  for (const auto &v : historial) {
-    if (v.vence > instante && !strncmp(id, v.id, sizeof(v.id))) return true;
+// =====================================================
+// BUSQUEDA EN TODA LA CAPACIDAD DEL AS608
+// =====================================================
+
+uint8_t buscarRangoAsistencia(
+    uint16_t inicio,
+    uint16_t cantidad,
+    uint16_t& slot
+) {
+
+  uint8_t orden[] = {
+    FINGERPRINT_HISPEEDSEARCH,
+    1,
+    uint8_t(inicio >> 8),
+    uint8_t(inicio),
+    uint8_t(cantidad >> 8),
+    uint8_t(cantidad)
+  };
+
+  while (sensorSerial.available()) {
+    sensorSerial.read();
   }
-  return false;
+
+  Adafruit_Fingerprint_Packet paquete(
+      FINGERPRINT_COMMANDPACKET,
+      sizeof(orden),
+      orden
+  );
+
+  sensor.writeStructuredPacket(paquete);
+
+  uint8_t tipo;
+  uint8_t datos[256];
+
+  uint16_t longitud;
+
+  if (!leerPaquete(tipo, datos, longitud) ||
+      tipo != FINGERPRINT_ACKPACKET ||
+      !longitud) {
+
+    return FINGERPRINT_PACKETRECIEVEERR;
+  }
+
+  if (datos[0] != FINGERPRINT_OK) {
+    return datos[0];
+  }
+
+  if (longitud != 5) {
+    return FINGERPRINT_PACKETRECIEVEERR;
+  }
+
+  slot = uint16_t(datos[1]) * 256 + datos[2];
+
+  return slot >= inicio &&
+         uint32_t(slot) < uint32_t(inicio) + cantidad
+      ? FINGERPRINT_OK
+      : FINGERPRINT_PACKETRECIEVEERR;
 }
 
-template <size_t N>
-bool recordar(CapturaVista (&historial)[N], const Orden &orden) {
-  const int64_t instante = ahora();
-  for (auto &v : historial) {
-    if (v.vence > instante) continue;
-    v.vence = orden.vence;
-    orden.id.toCharArray(v.id, sizeof(v.id));
-    return true;
-  }
-  return false;
-}
+// =====================================================
+// REINTENTAR EVENTO DE ASISTENCIA
+// =====================================================
 
-void procesarOrden(JsonObjectConst datos) {
-  const int64_t vence = fechaUtc(cadenaExacta(datos["vence_en"]));
-  if (!vigente(vence) || vence - ahora() > 15 * 60 * 1000L + 15000) return;
-  if (datos["operacion"] == "IDENTIFICAR") {
-    const char *id = cadenaExacta(datos["modo_id"]);
-    if (datos.size() != 4 || !decodificarHex(id, nullptr) || yaVista(modosVistos, id)) return;
-    const Orden orden{id, 0, vence};
-    if (!recordar(modosVistos, orden)) return;
-    identificacion = orden;
-    limpiar(autorizacion);
-    if (modo != Modo::ENROLLING) regresar();
-    Serial.println("Modo identificación activo");
-    return;
-  }
-  if (datos["operacion"] != "ENROLAR") return;
-  const char *id = cadenaExacta(datos["captura_id"]);
-  if (datos.size() != 5 || !decodificarHex(id, nullptr) || !datos["slot"].is<uint16_t>()) return;
-  const uint16_t slot = datos["slot"].as<uint16_t>();
-  if (!slot || slot > MAX_SLOT) return;
-  if (resultadoCaptura.orden.id == id) {
-    if (resultadoCaptura.orden.slot == slot) enviarPendiente(resultadoCaptura);
-    return;
-  }
-  if (yaVista(capturasVistas, id)) return;
-  const Orden orden{id, slot, vence};
-  if (!memoriaLista || !recordar(capturasVistas, orden) ||
-      memoria.putBytes("capturas", capturasVistas, sizeof(capturasVistas)) != sizeof(capturasVistas)) {
-    publicar(cuerpoCaptura(orden, "CAPTURA_FALLIDA"));
-    return;
-  }
-  if (modo == Modo::ENROLLING || modo == Modo::WAITING_AUTH || resultadoCaptura.cuerpo.length()) {
-    publicar(cuerpoCaptura(orden, "SENSOR_OCUPADO"));
-    return;
-  }
-  if (!sensorListo || !actualizarIndice() || slot > capacidad) {
-    publicar(cuerpoCaptura(orden, "CAPTURA_FALLIDA"));
-    return;
-  }
-  captura = orden;
-  const auto disponible = verificarSlot(slot, true);
-  if (disponible != Disponibilidad::LIBRE) {
-    terminarCaptura(disponible == Disponibilidad::OCUPADO ? "SLOT_OCUPADO" : "CAPTURA_FALLIDA");
-    return;
-  }
-  modo = Modo::ENROLLING;
-  fase = Fase::PRIMERA;
-  inicioFase = millis();
-  Serial.printf("Modo enrolamiento. Slot autorizado: %u\n", slot);
-  Serial.println("Coloca el dedo");
-}
+void reenviarAsistencia() {
 
-void procesarRespuesta(JsonObjectConst datos) {
-  if (datos["operacion"] == "ACUSE_ENROLAR" && resultadoCaptura.cuerpo.length() &&
-      vigente(resultadoCaptura.limite) && datos["captura_id"] == resultadoCaptura.orden.id &&
-      datos["slot"].is<uint16_t>() && datos["slot"].as<uint16_t>() == resultadoCaptura.orden.slot) {
-    const bool aceptado = datos.size() == 5 && datos["resultado"] == "ACEPTADO";
-    const bool rechazado = datos.size() == 6 && datos["resultado"] == "RECHAZADO" &&
-                           datos["codigo"] == "CAPTURA_NO_VIGENTE_O_EN_CONFLICTO";
-    if (!aceptado && !rechazado) return;
-    limpiar(resultadoCaptura);
-    Serial.println(aceptado ? "Backend confirmó recepción del resultado" : "Backend rechazó el resultado de captura");
+  if (!asistenciaPendiente.length()) return;
+
+  if (!relojValido() ||
+      ahoraMs() >= venceAsistencia) {
+
+    limpiarAsistencia();
+
+    Serial.println(
+        "Sin autorizacion: tiempo de espera agotado"
+    );
+
+    Serial.println(
+        "Retira el dedo e intenta nuevamente"
+    );
+
+    return;
   }
-  if (datos["operacion"] == "RESULTADO_ASISTENCIA" && modo == Modo::WAITING_AUTH &&
-      vigente(autorizacion.limite) && datos.size() == 6 &&
-      datos["modo_id"] == autorizacion.orden.id && datos["evento_id"] == autorizacion.evento) {
-    const bool autorizado = datos["resultado"] == "AUTORIZADA" && fechaUtc(datos["asistencia_en"].as<const char *>());
-    const bool denegado = datos["resultado"] == "RECHAZADA" && datos["codigo"].is<const char *>();
-    if (!autorizado && !denegado) return;
-    limpiar(autorizacion);
-    regresar();
-    Serial.println(autorizado ? "Asistencia autorizada por el backend" : "Asistencia denegada por el backend");
+
+  if (mqtt.connected() &&
+      millis() - ultimoEnvioAsistencia >= 2500) {
+
+    ultimoEnvioAsistencia = millis();
+
+    mqtt.publish(
+        TOPIC_EVENTOS,
+        asistenciaPendiente.c_str(),
+        false
+    );
   }
 }
 
-void publicarEstado(bool listo) {
-  JsonDocument evento;
-  evento["operacion"] = "ESTADO";
-  evento["emitido_en"] = ahora();
-  evento["listo"] = listo;
-  JsonArray usados = evento["slots_ocupados"].to<JsonArray>();
-  if (indiceValido) {
-    for (uint16_t slot = 1; slot <= capacidad; ++slot) if (ocupadoEn(indice, slot)) usados.add(slot);
+// =====================================================
+// PROCESAR IDENTIFICACION Y ASISTENCIA
+// =====================================================
+
+void procesarIdentificacion() {
+
+  if (!modoId.length()) return;
+
+  if (!relojValido() ||
+      ahoraMs() >= venceModo) {
+
+    detenerIdentificacion();
+
+    return;
   }
-  publicar(eventoFirmado(evento));
+
+  // El enrolamiento tiene prioridad.
+
+  if (fase != SIN_CAPTURA ||
+      !sensorDisponible ||
+      !inventarioValido ||
+      !mqtt.connected() ||
+      asistenciaPendiente.length()) {
+
+    return;
+  }
+
+  if (millis() - ultimaLectura < 100) return;
+
+  ultimaLectura = millis();
+
+  uint8_t imagen = sensor.getImage();
+
+  if (imagen == FINGERPRINT_NOFINGER) {
+
+    esperarRetiro = false;
+
+    return;
+  }
+
+  if (imagen != FINGERPRINT_OK ||
+      esperarRetiro) {
+
+    return;
+  }
+
+  esperarRetiro = true;
+
+  Serial.println();
+  Serial.println("Dedo detectado");
+
+  if (sensor.image2Tz(1) != FINGERPRINT_OK) {
+
+    Serial.println("No se pudo procesar la imagen");
+
+    return;
+  }
+
+  uint16_t slot = 0;
+
+  uint8_t resultado = buscarRangoAsistencia(
+      0,
+      sensor.capacity,
+      slot
+  );
+
+  if (resultado == FINGERPRINT_NOTFOUND &&
+      capacidad == sensor.capacity &&
+      slotsOcupados[capacidad]) {
+
+    resultado = buscarRangoAsistencia(
+        capacidad,
+        1,
+        slot
+    );
+  }
+
+  if (resultado != FINGERPRINT_OK ||
+      !slot ||
+      slot > capacidad) {
+
+    Serial.println(
+        "Huella sin coincidencia utilizable o error de busqueda"
+    );
+
+    return;
+  }
+
+  Serial.printf(
+      "Huella reconocida. Slot: %u\n",
+      slot
+  );
+
+  // Crear evento de identificacion.
+  // El backend decide si autoriza la asistencia.
+
+  eventoAsistencia = generarEventoId();
+
+  JsonDocument documento;
+
+  documento["operacion"] = "IDENTIFICACION";
+  documento["dispositivo_id"] = DISPOSITIVO_ID;
+  documento["modo_id"] = modoId;
+  documento["slot"] = slot;
+  documento["evento_id"] = eventoAsistencia;
+
+  serializeJson(
+      documento,
+      asistenciaPendiente
+  );
+
+  venceAsistencia = min(
+      venceModo,
+      ahoraMs() + uint64_t(15000)
+  );
+
+  ultimoEnvioAsistencia = millis();
+  estadoPendiente = true;
+
+  bool enviado = mqtt.publish(
+      TOPIC_EVENTOS,
+      asistenciaPendiente.c_str(),
+      false
+  );
+
+  Serial.printf(
+      "IDENTIFICACION | slot=%u | %s\n",
+      slot,
+      enviado
+          ? "Esperando backend"
+          : "Pendiente de reintento"
+  );
 }
+
+// =====================================================
+// RECEPCION DE MENSAJES MQTT
+// =====================================================
+
+String mensajeComando = "";
+String mensajeRespuesta = "";
+
+void recibirMqtt(
+    char* topic,
+    uint8_t* payload,
+    unsigned int longitud
+) {
+
+  String mensaje;
+
+  mensaje.reserve(longitud + 1);
+
+  for (unsigned int i = 0; i < longitud; i++) {
+    mensaje += (char)payload[i];
+  }
+
+  if (strcmp(topic, TOPIC_COMANDOS) == 0) {
+
+    mensajeComando = mensaje;
+
+  } else if (strcmp(topic, TOPIC_RESPUESTAS) == 0) {
+
+    mensajeRespuesta = mensaje;
+  }
+}
+
+// =====================================================
+// PROCESAR COMANDOS DEL BACKEND
+// =====================================================
+
+void procesarComando() {
+
+  if (!mensajeComando.length()) return;
+
+  String mensaje = mensajeComando;
+
+  mensajeComando = "";
+
+  JsonDocument documento;
+
+  if (deserializeJson(documento, mensaje)) {
+
+    Serial.println("ERROR: comando JSON invalido");
+
+    return;
+  }
+
+  String dispositivo =
+      documento["dispositivo_id"] | "";
+
+  if (dispositivo != DISPOSITIVO_ID) {
+
+    return;
+  }
+
+  String operacion =
+      documento["operacion"] | "";
+
+  Serial.printf(
+      "Comando MQTT recibido: %s\n",
+      operacion.c_str()
+  );
+
+  if (operacion == "ENROLAR") {
+
+    iniciarEnrolamiento(documento);
+
+  } else if (operacion == "IDENTIFICAR") {
+
+    iniciarIdentificacion(documento);
+
+  } else if (operacion == "DETENER_IDENTIFICACION") {
+
+    String id = documento["modo_id"] | "";
+
+    if (id.length() && id == modoId) {
+
+      detenerIdentificacion();
+    }
+
+  } else {
+
+    Serial.println("Comando no reconocido");
+  }
+}
+
+// =====================================================
+// PROCESAR RESPUESTAS DEL BACKEND
+// =====================================================
+
+void procesarRespuesta() {
+
+  if (!mensajeRespuesta.length()) return;
+
+  String mensaje = mensajeRespuesta;
+
+  mensajeRespuesta = "";
+
+  JsonDocument documento;
+
+  if (deserializeJson(documento, mensaje)) {
+    return;
+  }
+
+  String dispositivo =
+      documento["dispositivo_id"] | "";
+
+  if (dispositivo != DISPOSITIVO_ID) return;
+
+  String operacion =
+      documento["operacion"] | "";
+
+  String resultado =
+      documento["resultado"] | "";
+
+  // Confirmacion del enrolamiento.
+
+  if (operacion == "ACUSE_ENROLAR") {
+
+    String id = documento["captura_id"] | "";
+
+    uint16_t slot = documento["slot"] | 0;
+
+    if (id != capturaResultado ||
+        slot != slotResultado) {
+
+      return;
+    }
+
+    if (resultado == "ACEPTADO" ||
+        resultado == "RECHAZADO") {
+
+      resultadoPendiente = "";
+
+      Serial.printf(
+          "Acuse enrolamiento: %s\n",
+          resultado.c_str()
+      );
+
+      if (resultado == "RECHAZADO") {
+
+        Serial.println(
+            "Revisar reconciliacion del slot fisico"
+        );
+      }
+    }
+
+  // Confirmacion del registro de asistencia.
+
+  } else if (operacion == "RESULTADO_ASISTENCIA") {
+
+    String id = documento["modo_id"] | "";
+
+    String evento = documento["evento_id"] | "";
+
+    if (id != modoId ||
+        !id.length() ||
+        !asistenciaPendiente.length() ||
+        evento != eventoAsistencia ||
+        ahoraMs() >= venceAsistencia) {
+
+      return;
+    }
+
+    if (resultado == "AUTORIZADA") {
+
+      if (!convertirFecha(
+          documento["asistencia_en"] | ""
+      )) {
+
+        return;
+      }
+
+    } else if (resultado != "RECHAZADA" ||
+               !documento["codigo"].is<const char*>()) {
+
+      return;
+    }
+
+    limpiarAsistencia();
+
+    if (resultado == "AUTORIZADA") {
+
+      Serial.println();
+      Serial.println("==============================");
+      Serial.println("ASISTENCIA AUTORIZADA");
+      Serial.println("Asistencia registrada por backend");
+      Serial.println("==============================");
+
+    } else {
+
+      const char* codigo =
+          documento["codigo"] | "DESCONOCIDO";
+
+      Serial.println();
+      Serial.println("==============================");
+
+      Serial.printf(
+          "ASISTENCIA RECHAZADA: %s\n",
+          codigo
+      );
+
+      Serial.println("==============================");
+    }
+
+    Serial.println("Retira el dedo del sensor");
+    Serial.println("Esperando siguiente estudiante...");
+  }
+}
+
+// =====================================================
+// CONEXION WIFI
+// =====================================================
+
+void conectarWiFi() {
+
+  if (WiFi.status() == WL_CONNECTED) return;
+
+  if (millis() - ultimoIntentoWiFi < 10000) return;
+
+  ultimoIntentoWiFi = millis();
+
+  Serial.println("Reconectando WiFi...");
+
+  WiFi.reconnect();
+}
+
+// =====================================================
+// CONEXION MQTT
+// =====================================================
+
+void conectarMQTT() {
+
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  if (mqtt.connected()) return;
+
+  if (millis() - ultimoIntentoMQTT <
+      INTERVALO_RECONEXION) {
+
+    return;
+  }
+
+  ultimoIntentoMQTT = millis();
+
+  Serial.printf(
+      "Conectando MQTT a %s:%u\n",
+      MQTT_HOST,
+      MQTT_PORT
+  );
+
+  bool conectado;
+
+  if (strlen(MQTT_USER) > 0) {
+
+    conectado = mqtt.connect(
+        DISPOSITIVO_ID,
+        MQTT_USER,
+        MQTT_PASSWORD
+    );
+
+  } else {
+
+    conectado = mqtt.connect(DISPOSITIVO_ID);
+  }
+
+  if (!conectado) {
+
+    Serial.printf(
+        "MQTT no conectado. Estado: %d\n",
+        mqtt.state()
+    );
+
+    return;
+  }
+
+  Serial.println("MQTT conectado");
+
+  bool comandos = mqtt.subscribe(
+      TOPIC_COMANDOS,
+      1
+  );
+
+  bool respuestas = mqtt.subscribe(
+      TOPIC_RESPUESTAS,
+      1
+  );
+
+  if (!comandos || !respuestas) {
+
+    Serial.println(
+        "ERROR al solicitar suscripciones"
+    );
+
+    mqtt.disconnect();
+
+    return;
+  }
+
+  Serial.println("MQTT suscrito a comandos");
+  Serial.println("MQTT suscrito a respuestas");
+
+  estadoPendiente = true;
+
+  Serial.println("Esperando comandos del backend...");
+}
+
+// =====================================================
+// INICIALIZACION DEL ESP32
+// =====================================================
 
 void setup() {
+
   Serial.begin(115200);
-  if (!decodificarHex(LAB_HMAC_HEX, clave) || !strlen(LAB_WIFI_SSID) || !strlen(LAB_MQTT_URI)) {
-    Serial.println("Falta configuración local de Wi-Fi, MQTT o HMAC");
-    return;
+
+  delay(1000);
+
+  Serial.println();
+  Serial.println("==============================");
+  Serial.println("LABASSIST ESP32 + AS608 + MQTT");
+  Serial.println("ENROLAMIENTO Y ASISTENCIA");
+  Serial.println("==============================");
+
+  setenv("TZ", "UTC0", 1);
+  tzset();
+
+  // Inicializar AS608.
+
+  sensorSerial.begin(
+      BAUD_SENSOR,
+      SERIAL_8N1,
+      PIN_RX,
+      PIN_TX
+  );
+
+  sensor.begin(BAUD_SENSOR);
+
+  sensorSerial.begin(
+      BAUD_SENSOR,
+      SERIAL_8N1,
+      PIN_RX,
+      PIN_TX
+  );
+
+  delay(300);
+
+  sensorDisponible = sensor.verifyPassword();
+
+  if (sensorDisponible) {
+
+    Serial.println("AS608 conectado a 57600 baudios");
+
+    if (sensor.getParameters() == FINGERPRINT_OK) {
+
+      capacidad = min(
+          (uint16_t)sensor.capacity,
+          CAPACIDAD_MAXIMA
+      );
+    }
+
+    Serial.printf(
+        "Capacidad: %u slots\n",
+        capacidad
+    );
+
+    actualizarInventario();
+
+  } else {
+
+    Serial.println("ERROR: AS608 no detectado");
   }
-  memoriaLista = memoria.begin("labassist", false);
-  if (memoriaLista && memoria.isKey("capturas")) {
-    memoriaLista = memoria.getBytesLength("capturas") == sizeof(capturasVistas) &&
-                   memoria.getBytes("capturas", capturasVistas, sizeof(capturasVistas)) == sizeof(capturasVistas);
-  }
-  if (!memoriaLista) Serial.println("Registro de duplicados no disponible; enrolamiento bloqueado");
-  bandeja = xQueueCreate(8, sizeof(Mensaje));
-  if (!bandeja) return;
-  sensorListo = iniciarSensor();
-  ultimoSensor = millis();
+
+  // Inicializar WiFi.
+
   WiFi.mode(WIFI_STA);
+
   WiFi.setAutoReconnect(true);
-  WiFi.begin(LAB_WIFI_SSID, LAB_WIFI_PASSWORD);
-  configTime(0, 0, LAB_NTP_SERVER);
+
+  Serial.printf(
+      "Conectando a WiFi: %s\n",
+      WIFI_SSID
+  );
+
+  WiFi.begin(
+      WIFI_SSID,
+      WIFI_PASSWORD
+  );
+
+  uint32_t inicio = millis();
+
+  while (WiFi.status() != WL_CONNECTED &&
+         millis() - inicio < 20000) {
+
+    Serial.print(".");
+    delay(500);
+  }
+
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+
+    Serial.print("WiFi conectado. IP ESP32: ");
+    Serial.println(WiFi.localIP());
+
+  } else {
+
+    Serial.println("WiFi pendiente de reconexion");
+  }
+
+  // Sincronizar reloj.
+
+  configTime(
+      0,
+      0,
+      "pool.ntp.org",
+      "time.google.com"
+  );
+
+  Serial.println("Sincronizando reloj NTP...");
+
+  // Configurar MQTT.
+
+  mqtt.setServer(
+      MQTT_HOST,
+      MQTT_PORT
+  );
+
+  mqtt.setCallback(recibirMqtt);
+
+  mqtt.setKeepAlive(30);
+  mqtt.setSocketTimeout(3);
+
+  if (!mqtt.setBufferSize(8192)) {
+
+    Serial.println(
+        "ERROR: buffer MQTT insuficiente"
+    );
+  }
+
+  Serial.println("Setup finalizado");
+  Serial.println("Iniciando ciclo principal");
 }
 
+// =====================================================
+// CICLO PRINCIPAL
+// =====================================================
+
 void loop() {
-  if (!bandeja) {
-    delay(250);
-    return;
-  }
-  if (WiFi.status() != WL_CONNECTED && intervalo(ultimoWifi, 10000)) {
-    ultimoWifi = millis();
-    WiFi.reconnect();
-  }
-  if (!mqtt && WiFi.status() == WL_CONNECTED && ahora() && intervalo(ultimoWifi, 5000)) {
-    ultimoWifi = millis();
-    if (!iniciarMqtt()) Serial.println("No se pudo iniciar MQTT");
-  }
-  const bool conectado = mqttListo;
-  if (conectado != conexionAnterior) {
-    Serial.println(conectado ? "MQTT conectado y suscrito" : "MQTT desconectado; esperando reconexión");
-    conexionAnterior = conectado;
-    ultimoEstado = millis() - 5000;
-  }
 
-  Mensaje recibido;
-  while (xQueueReceive(bandeja, &recibido, 0) == pdTRUE) {
-    JsonDocument datos;
-    const char *topic = recibido.comando ? COMANDOS : RESPUESTAS;
-    if (!leerFirmado(topic, recibido.cuerpo, recibido.longitud, datos)) {
-      Serial.println("Mensaje MQTT descartado: firma o formato inválido");
-      continue;
-    }
-    if (recibido.comando) procesarOrden(datos.as<JsonObjectConst>());
-    else procesarRespuesta(datos.as<JsonObjectConst>());
-  }
-  if (resultadoCaptura.cuerpo.length() && !vigente(resultadoCaptura.limite)) limpiar(resultadoCaptura);
-  if (modo == Modo::WAITING_AUTH && !vigente(autorizacion.limite)) {
-    limpiar(autorizacion);
-    regresar();
-    Serial.println("Sin autorización: expiró la espera del backend");
-  }
-  enviarPendiente(resultadoCaptura);
-  enviarPendiente(autorizacion);
+  conectarWiFi();
 
-  if (!sensorListo && intervalo(ultimoSensor, 10000)) {
-    ultimoSensor = millis();
-    sensorListo = iniciarSensor();
-  }
-  if (sensorListo && intervalo(ultimoSondeo, SONDEO_MS)) {
-    ultimoSondeo = millis();
-    if (modo == Modo::ENROLLING) avanzarCaptura();
-    else if (modo == Modo::IDENTIFYING) avanzarIdentificacion();
-  }
+  conectarMQTT();
 
-  const bool disponible = sensorListo && memoriaLista && modo != Modo::ENROLLING &&
-                          modo != Modo::WAITING_AUTH && !resultadoCaptura.cuerpo.length();
-  if (conectado && ahora() && (intervalo(ultimoEstado, 5000) || disponible != estadoAnterior || !indiceValido)) {
-    // No consultar el AS608 entre la toma de las imágenes. La tabla ya se leyó al admitir la captura.
-    if (modo != Modo::ENROLLING && intervalo(ultimoEstado, 750)) actualizarIndice();
-    if (intervalo(ultimoEstado, 750) || disponible != estadoAnterior) {
+  if (mqtt.connected()) {
+
+    mqtt.loop();
+
+    // Procesar comandos y respuestas.
+
+    procesarComando();
+    procesarRespuesta();
+
+    // Publicar estado periodico.
+
+    if (millis() - ultimoEstado >= INTERVALO_ESTADO ||
+        (estadoPendiente &&
+         millis() - ultimoEstado >= 1000)) {
+
       ultimoEstado = millis();
-      estadoAnterior = disponible;
-      publicarEstado(disponible && indiceValido);
+
+      publicarEstado();
+    }
+
+    // Reenviar resultado de enrolamiento
+    // hasta recibir el acuse del backend.
+
+    if (resultadoPendiente.length() &&
+        millis() - ultimoReenvio >= 3000) {
+
+      ultimoReenvio = millis();
+
+      mqtt.publish(
+          TOPIC_EVENTOS,
+          resultadoPendiente.c_str(),
+          false
+      );
+
+      Serial.println(
+          "Reenviando resultado pendiente"
+      );
     }
   }
+
+  // Reintentar identificacion si falta respuesta.
+
+  reenviarAsistencia();
+
+  // Finalizar el modo cuando vence.
+
+  if (modoId.length() &&
+      relojValido() &&
+      ahoraMs() >= venceModo) {
+
+    detenerIdentificacion();
+  }
+
+  // El enrolamiento tiene prioridad.
+  // Despues se retoma la identificacion.
+
+  if (fase != SIN_CAPTURA) {
+
+    procesarEnrolamiento();
+
+  } else {
+
+    procesarIdentificacion();
+  }
+
+  // Revisar disponibilidad del AS608.
+
+  static uint32_t ultimaRevisionSensor = 0;
+
+  if (fase == SIN_CAPTURA &&
+      millis() - ultimaRevisionSensor >= 10000) {
+
+    ultimaRevisionSensor = millis();
+
+    sensorDisponible = sensor.verifyPassword();
+
+    if (sensorDisponible) {
+
+      actualizarInventario();
+
+    } else {
+
+      inventarioValido = false;
+      estadoPendiente = true;
+
+      Serial.println("AS608 no disponible");
+    }
+  }
+
   delay(10);
 }
