@@ -26,13 +26,13 @@
 #include "labassist_secrets.h"
 #endif
 #ifndef LAB_WIFI_SSID
-#define LAB_WIFI_SSID ""
+#define LAB_WIFI_SSID "AJLNETLIFE"
 #endif
 #ifndef LAB_WIFI_PASSWORD
-#define LAB_WIFI_PASSWORD ""
+#define LAB_WIFI_PASSWORD "Polo2025/"
 #endif
 #ifndef LAB_MQTT_URI
-#define LAB_MQTT_URI "mqtt://192.168.3.19:1883"
+#define LAB_MQTT_URI "mqtt://192.168.1.18"
 #endif
 #ifndef LAB_HMAC_HEX
 #define LAB_HMAC_HEX ""
@@ -294,7 +294,7 @@ bool iniciarMqtt() {
   config.credentials.username = LAB_MQTT_USER;
   config.credentials.authentication.password = LAB_MQTT_PASSWORD;
   config.network.reconnect_timeout_ms = 3000;
-  config.network.timeout_ms = 4000;
+  config.network.timeout_ms = 15000;
   config.buffer.size = 2048;
   config.outbox.limit = 16384;
   mqtt = esp_mqtt_client_init(&config);
@@ -583,7 +583,8 @@ void avanzarIdentificacion() {
   autorizacion.orden = identificacion;
   autorizacion.evento = id;
   autorizacion.cuerpo = eventoFirmado(evento);
-  autorizacion.limite = min(identificacion.vence, ahora() + 15000);
+  // La pantalla necesita tiempo para recibir la identificación y seleccionar la PC.
+  autorizacion.limite = min(identificacion.vence, ahora() + 60000);
   modo = Modo::WAITING_AUTH;
   Serial.printf("Huella identificada en slot %u. Esperando al backend\n", slot);
   enviarPendiente(autorizacion, true);
