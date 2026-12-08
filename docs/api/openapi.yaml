@@ -140,13 +140,99 @@ paths:
         "503":
           description: Lector o MQTT no disponible
 
+  /biometria/huellas/{usuarioId}/enrolar:
+    post:
+      tags: [Biometría]
+      summary: Iniciar el reenrolamiento de un estudiante existente
+      security:
+        - bearerAuth: []
+      description: Reserva un slot y publica `ENROLAR`. La referencia anterior permanece activa hasta confirmar la nueva captura.
+      parameters:
+        - $ref: "#/components/parameters/ParamUsuarioId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LectorBiometricoEntrada"
+      responses:
+        "201":
+          description: Captura de reenrolamiento activada
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Exito"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/CapturaActivada"
+        "404":
+          description: Estudiante inexistente o captura no encontrada
+        "409":
+          description: Lector ocupado o sin slots disponibles
+        "503":
+          description: Lector, MQTT o claves HMAC no disponibles
+
+  /biometria/huellas/{usuarioId}/confirmar:
+    post:
+      tags: [Biometría]
+      summary: Confirmar el reenrolamiento con una captura completada
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ParamUsuarioId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [captura_id]
+              properties:
+                captura_id:
+                  type: string
+                  pattern: "^[a-f0-9]{64}$"
+      responses:
+        "200":
+          description: Referencia biométrica sustituida de forma atómica
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Exito"
+        "400":
+          description: Captura inválida, expirada o ya consumida
+        "404":
+          description: Estudiante inexistente
+        "503":
+          description: Claves HMAC no configuradas
+
+  /biometria/huellas/{usuarioId}/revocar:
+    post:
+      tags: [Biometría]
+      summary: Revocar la referencia biométrica activa de un estudiante
+      security:
+        - bearerAuth: []
+      description: Marca la referencia como `REVOCADA` en el servidor. El borrado físico del modelo en el lector queda pendiente de reconciliación.
+      parameters:
+        - $ref: "#/components/parameters/ParamUsuarioId"
+      responses:
+        "200":
+          description: Referencia revocada
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Exito"
+        "404":
+          description: No hay una referencia activa para el estudiante
+
   /auth/registro:
     post:
       tags: [Autenticación]
       summary: Registrar un estudiante con captura biométrica (Técnico Docente)
       security:
         - bearerAuth: []
-      description: Crea el usuario, su fila en estudiante, su cuenta temporal y su huella en una transacción.
+      description: Crea el usuario, su fila en estudiante, su cuenta temporal y la asociación biométrica (sin plantilla recuperable) en una transacción.
       requestBody:
         required: true
         content:
@@ -174,6 +260,8 @@ paths:
           $ref: "#/components/responses/Conflicto"
         "500":
           $ref: "#/components/responses/Interno"
+        "503":
+          description: Claves HMAC biométricas no configuradas
 
   /auth/login:
     post:
@@ -1557,6 +1645,14 @@ components:
       schema:
         type: string
         pattern: "^[a-f0-9]{64}$"
+    ParamUsuarioId:
+      name: usuarioId
+      in: path
+      required: true
+      description: Identificador interno del estudiante
+      schema:
+        type: integer
+        minimum: 1
     PeriodoId:
       name: periodo_id
       in: query

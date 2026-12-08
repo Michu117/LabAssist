@@ -5,19 +5,76 @@ async function lector(db, id) {
   return fila;
 }
 
-async function crearCaptura(db, id, dispositivo, actor, ocupados) {
+async function crearCaptura(db, id, dispositivo, actor, ocupados, estudianteId = null) {
   const { rows: [fila] } = await db.query(
-    `INSERT INTO biometria_captura (id, dispositivo_id, creada_por, slot)
-     SELECT $1, $2::varchar, $3, candidato
+    `INSERT INTO biometria_captura (id, dispositivo_id, creada_por, slot, estudiante_id)
+     SELECT $1, $2::varchar, $3, candidato, $6
        FROM generate_series(1, $4::integer) AS candidato
       WHERE candidato <> ALL($5::integer[])
-        AND NOT EXISTS (SELECT 1 FROM biometria_captura WHERE dispositivo_id = $2 AND slot = candidato)
-        AND NOT EXISTS (SELECT 1 FROM huella_estudiante WHERE dispositivo_id = $2 AND slot = candidato)
+        AND NOT EXISTS (SELECT 1 FROM biometria_captura c
+                         WHERE c.dispositivo_id = $2 AND c.slot = candidato
+                           AND c.estado IN ('PENDIENTE', 'COMPLETADA')
+                           AND c.expira_en > statement_timestamp())
+        AND NOT EXISTS (SELECT 1 FROM huella_estudiante h
+                         WHERE h.dispositivo_id = $2 AND h.slot = candidato AND h.estado = 'ACTIVA')
       ORDER BY candidato LIMIT 1
      RETURNING id AS captura_id, estado, dispositivo_id, slot, expira_en`,
-    [id, dispositivo.id, actor, dispositivo.capacidad, ocupados]
+    [id, dispositivo.id, actor, dispositivo.capacidad, ocupados, estudianteId]
   );
   return fila;
+}
+
+async function estudiante(db, id) {
+  const { rows: [fila] } = await db.query(
+    "SELECT e.usuario_id FROM estudiante e JOIN usuario u ON u.id = e.usuario_id WHERE e.usuario_id = $1",
+    [id]
+  );
+  return fila;
+}
+
+async function huellaBloqueada(db, usuarioId) {
+  const { rows: [fila] } = await db.query(
+    "SELECT * FROM huella_estudiante WHERE usuario_id = $1 FOR UPDATE",
+    [usuarioId]
+  );
+  return fila;
+}
+
+async function consumirCaptura(db, { capturaId, actor, estudianteId }) {
+  const { rows: [fila] } = await db.query(
+    `UPDATE biometria_captura SET estado = 'USADA'
+      WHERE id = $1 AND creada_por = $2 AND estudiante_id = $3
+        AND estado = 'COMPLETADA' AND referencia_hmac IS NOT NULL
+        AND expira_en > clock_timestamp()
+      RETURNING dispositivo_id, slot, referencia_hmac, referencia_version`,
+    [capturaId, actor, estudianteId]
+  );
+  return fila;
+}
+
+async function guardarHuella(db, datos) {
+  await db.query(
+    `INSERT INTO huella_estudiante
+       (usuario_id, dispositivo_id, slot, enrolamiento_id,
+        referencia_hmac, referencia_version, asociacion_mac, asociacion_version,
+        version, estado)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ACTIVA')
+     ON CONFLICT (usuario_id) DO UPDATE SET
+       dispositivo_id = EXCLUDED.dispositivo_id,
+       slot = EXCLUDED.slot,
+       enrolamiento_id = EXCLUDED.enrolamiento_id,
+       referencia_hmac = EXCLUDED.referencia_hmac,
+       referencia_version = EXCLUDED.referencia_version,
+       asociacion_mac = EXCLUDED.asociacion_mac,
+       asociacion_version = EXCLUDED.asociacion_version,
+       version = EXCLUDED.version,
+       estado = 'ACTIVA'`,
+    [
+      datos.usuario_id, datos.dispositivo_id, datos.slot, datos.enrolamiento_id,
+      datos.referencia_hmac, datos.referencia_version, datos.asociacion_mac,
+      datos.asociacion_version, datos.version,
+    ]
+  );
 }
 
 async function obtenerEstado(db, id, actor) {
@@ -31,24 +88,25 @@ async function obtenerEstado(db, id, actor) {
   return fila;
 }
 
-async function resolverCaptura(db, { captura_id, dispositivo_id, slot, plantilla, mensaje }) {
+async function resolverCaptura(db, { captura_id, dispositivo_id, slot, referencia_hmac, referencia_version, mensaje }) {
   await db.query(
     `UPDATE biometria_captura
         SET estado = CASE WHEN $4::text IS NULL THEN 'ERROR' ELSE 'COMPLETADA' END,
-            plantilla = $4, error_mensaje = $5, completada_en = statement_timestamp()
+            referencia_hmac = $4, referencia_version = $5,
+            error_mensaje = $6, completada_en = statement_timestamp()
       WHERE id = $1 AND dispositivo_id = $2 AND slot = $3 AND estado = 'PENDIENTE'
         AND expira_en > statement_timestamp()`,
-    [captura_id, dispositivo_id, slot, plantilla ?? null, mensaje ?? null]
+    [captura_id, dispositivo_id, slot, referencia_hmac ?? null, referencia_version ?? null, mensaje ?? null]
   );
 }
 
-async function comprobarResultado(db, evento, mensaje) {
+async function comprobarResultado(db, evento, referencia, referenciaVersion, mensaje) {
   const { rowCount } = await db.query(
     `SELECT 1 FROM biometria_captura
       WHERE id = $1 AND dispositivo_id = $2 AND slot = $3
-        AND ((estado IN ('COMPLETADA', 'USADA') AND plantilla = $4)
-          OR (estado = 'ERROR' AND error_mensaje = $5))`,
-    [evento.captura_id, evento.dispositivo_id, evento.slot, evento.plantilla ?? null, mensaje ?? null]
+        AND ((estado IN ('COMPLETADA', 'USADA') AND referencia_hmac = $4 AND referencia_version = $5)
+          OR (estado = 'ERROR' AND error_mensaje = $6))`,
+    [evento.captura_id, evento.dispositivo_id, evento.slot, referencia ?? null, referenciaVersion ?? null, mensaje ?? null]
   );
   return rowCount === 1;
 }
@@ -70,7 +128,11 @@ async function crearModo(db, id, dispositivo) {
 
 async function buscarReserva(db, dispositivo, evento) {
   const { rows: [fila] } = await db.query(
-    `SELECT h.usuario_id AS estudiante_id, s.id AS sesion_id, r.id AS reserva_id
+    `SELECT h.usuario_id AS estudiante_id, s.id AS sesion_id, r.id AS reserva_id,
+            h.dispositivo_id AS huella_dispositivo, h.slot AS huella_slot,
+            h.enrolamiento_id, h.referencia_hmac, h.referencia_version,
+            h.asociacion_mac, h.asociacion_version, h.version AS huella_version,
+            h.estado AS huella_estado
        FROM biometria_modo m
        JOIN sesion_practica s ON s.id = m.sesion_id AND s.laboratorio_id = $2
        JOIN laboratorio l ON l.id = s.laboratorio_id
@@ -79,10 +141,20 @@ async function buscarReserva(db, dispositivo, evento) {
                           AND r.laboratorio_id = l.id
       WHERE m.id = $4 AND m.lector_id = $1 AND m.vence_en > statement_timestamp()
         AND l.habilitado AND s.estado = 'ABIERTA'
-      ORDER BY r.id DESC LIMIT 1`,
+      ORDER BY (h.estado = 'ACTIVA') DESC, r.id DESC LIMIT 1`,
     [dispositivo.id, dispositivo.laboratorio_id, evento.slot, evento.modo_id]
   );
   return fila;
+}
+
+async function revocarHuella(db, usuarioId) {
+  const { rowCount } = await db.query(
+    `UPDATE huella_estudiante
+        SET estado = 'REVOCADA'
+      WHERE usuario_id = $1 AND estado = 'ACTIVA'`,
+    [usuarioId]
+  );
+  return rowCount === 1;
 }
 
 async function obtenerRespuesta(db, id, eventoId) {
@@ -102,6 +174,7 @@ async function guardarRespuesta(db, id, evento, respuesta) {
 }
 
 module.exports = {
-  lector, crearCaptura, obtenerEstado, resolverCaptura, comprobarResultado,
-  crearModo, buscarReserva, obtenerRespuesta, guardarRespuesta,
+  lector, crearCaptura, estudiante, huellaBloqueada, consumirCaptura, guardarHuella,
+  obtenerEstado, resolverCaptura, comprobarResultado,
+  crearModo, buscarReserva, obtenerRespuesta, guardarRespuesta, revocarHuella,
 };

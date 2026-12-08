@@ -22,9 +22,12 @@ if (basePrueba || brokerPrueba) {
   process.env.MQTT_DEVICE_ID = lector;
   process.env.JWT_SECRET = "jwt-prueba-biometria";
   process.env.BIOMETRIA_CLAVES_JSON = JSON.stringify(claves);
+  process.env.BIOMETRIA_HMAC_PLANTILLA = "ab".repeat(32);
+  process.env.BIOMETRIA_HMAC_ASOCIACION = "cd".repeat(32);
 }
 
 const app = require("../src/app");
+const referenciaBiometrica = require("../src/services/biometria.referencia");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
 const { iniciarRecepcionMQTT } = require("../src/modules/biometria/biometria.service");
@@ -140,7 +143,17 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(registro.status).toBe(201);
     alumno = registro.body.data.usuario.id;
     const { rows: [huella] } = await db.query("SELECT * FROM huella_estudiante WHERE usuario_id = $1", [alumno]);
-    expect(huella).toMatchObject({ dispositivo_id: lector, slot: 2, plantilla: "AQIDBA==" });
+    expect(huella).toMatchObject({
+      dispositivo_id: lector,
+      slot: 2,
+      estado: "ACTIVA",
+      version: 1,
+      referencia_version: 1,
+      referencia_hmac: referenciaBiometrica.referenciaPlantilla(Buffer.from("AQIDBA==", "base64")),
+    });
+    expect(huella.asociacion_mac).toMatch(/^[a-f0-9]{64}$/);
+    expect(huella).not.toHaveProperty("plantilla");
+    expect(referenciaBiometrica.verificarAsociacion(huella)).toBe(true);
     expect((await get(ruta)).body.data.captura.estado).toBe("USADA");
     await db.query("UPDATE cuenta SET debe_cambiar_contrasena = FALSE WHERE usuario_id = $1", [alumno]);
 
@@ -151,13 +164,13 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     expect((await get("/biometria/capturas/" + segunda.captura_id)).body.data.captura.estado).toBe("ERROR");
 
     const tercera = (await autenticar(request(app).post(raiz + "/biometria/capturas"))).body.data;
-    expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: tercera.captura_id, slot: 4 });
+    expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: tercera.captura_id, slot: 3 });
     await db.query("UPDATE biometria_captura SET expira_en = now() WHERE id = $1", [tercera.captura_id]);
-    await emitir("RESULTADO_ENROLAR", { ...resultado, captura_id: tercera.captura_id, slot: 4 });
+    await emitir("RESULTADO_ENROLAR", { ...resultado, captura_id: tercera.captura_id, slot: 3 });
     expect(await siguiente("ACUSE_ENROLAR")).toMatchObject({ resultado: "RECHAZADO" });
     expect((await get("/biometria/capturas/" + tercera.captura_id)).body.data.captura.estado).toBe("EXPIRADA");
     const cuarta = (await post("/biometria/capturas")).body.data;
-    expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: cuarta.captura_id, slot: 5 });
+    expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: cuarta.captura_id, slot: 3 });
   });
 
   test("autoriza solo al lector y a la reserva correctos y confirma duplicados una sola vez", async () => {
@@ -173,6 +186,18 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(activar.status).toBe(202);
     modo = activar.body.data.modo_id;
     expect(await siguiente("IDENTIFICAR")).toMatchObject({ modo_id: modo, dispositivo_id: lector });
+
+    const original = (await db.query("SELECT * FROM huella_estudiante WHERE usuario_id = $1", [alumno])).rows[0];
+    await db.query("UPDATE huella_estudiante SET asociacion_mac = $1 WHERE usuario_id = $2", ["00".repeat(32), alumno]);
+    await emitir("IDENTIFICACION", { modo_id: modo, evento_id: "mac-invalida-0001", slot: 2 });
+    expect(await siguiente("RESULTADO_ASISTENCIA"))
+      .toMatchObject({ resultado: "RECHAZADA", codigo: "REFERENCIA_INVALIDA" });
+    await db.query("UPDATE huella_estudiante SET asociacion_mac = $1 WHERE usuario_id = $2", [original.asociacion_mac, alumno]);
+    expect((await post(`/biometria/huellas/${alumno}/revocar`)).status).toBe(200);
+    await emitir("IDENTIFICACION", { modo_id: modo, evento_id: "revocada-hue-0001", slot: 2 });
+    expect(await siguiente("RESULTADO_ASISTENCIA"))
+      .toMatchObject({ resultado: "RECHAZADA", codigo: "REFERENCIA_REVOCADA" });
+    await db.query("UPDATE huella_estudiante SET estado = 'ACTIVA' WHERE usuario_id = $1", [alumno]);
 
     const evento = { modo_id: modo, evento_id: "autorizacion-0001", slot: 2 };
     await cliente.publishAsync("labassist/biometria/asistencia", JSON.stringify({
@@ -221,5 +246,34 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await emitir("IDENTIFICACION", { modo_id: nuevoModo, evento_id: "reserva-vencida-01", slot: 2 });
     expect(await siguiente("RESULTADO_ASISTENCIA")).toMatchObject({ resultado: "RECHAZADA", codigo: "RESERVA_NO_VIGENTE" });
     expect((await get("/reservas/me/activa", alumno)).body.data).toBeNull();
+  });
+
+  test("reenrola conservando la referencia anterior hasta confirmar la nueva", async () => {
+    await db.query("UPDATE biometria_captura SET expira_en = now() WHERE estado = 'PENDIENTE'");
+    await presente();
+    await esperar(80);
+    const anterior = (await db.query("SELECT * FROM huella_estudiante WHERE usuario_id = $1", [alumno])).rows[0];
+    const solicitud = await post(`/biometria/huellas/${alumno}/enrolar`);
+    expect(solicitud.status).toBe(201);
+    const nueva = solicitud.body.data;
+    expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: nueva.captura_id, slot: nueva.slot });
+    await emitir("RESULTADO_ENROLAR", {
+      captura_id: nueva.captura_id, slot: nueva.slot, resultado: "OK", plantilla: "BQYHCA==",
+    });
+    expect(await siguiente("ACUSE_ENROLAR")).toMatchObject({ resultado: "ACEPTADO" });
+    expect((await db.query("SELECT slot, version FROM huella_estudiante WHERE usuario_id = $1", [alumno])).rows[0])
+      .toMatchObject({ slot: anterior.slot, version: anterior.version });
+    const confirmacion = await post(`/biometria/huellas/${alumno}/confirmar`, { captura_id: nueva.captura_id });
+    expect(confirmacion.status).toBe(200);
+    const { rows: [actual] } = await db.query("SELECT * FROM huella_estudiante WHERE usuario_id = $1", [alumno]);
+    expect(actual).toMatchObject({
+      slot: nueva.slot,
+      version: anterior.version + 1,
+      enrolamiento_id: nueva.captura_id,
+      estado: "ACTIVA",
+      referencia_hmac: referenciaBiometrica.referenciaPlantilla(Buffer.from("BQYHCA==", "base64")),
+    });
+    expect(referenciaBiometrica.verificarAsociacion(actual)).toBe(true);
+    expect((await post(`/biometria/huellas/${alumno}/confirmar`, { captura_id: nueva.captura_id })).status).toBe(400);
   });
 });
