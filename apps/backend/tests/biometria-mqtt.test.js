@@ -36,7 +36,7 @@ const prefijo = "labassist/biometria";
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 (basePrueba && brokerPrueba ? describe : describe.skip)("Biometría sobre PostgreSQL y MQTT", () => {
-  let db, cliente, backend, tecnico, otroTecnico, alumno, laboratorio, pc, captura, sesion, modo, reserva;
+  let db, cliente, backend, tecnico, otroTecnico, alumno, laboratorio, pc, pc2, captura, sesion, modo, reserva;
   const recibidos = [];
   let indice = 0;
 
@@ -81,6 +81,20 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     return id;
   }
 
+  async function crearEstudiante(numero) {
+    const correo = `alumno-${numero}@example.test`;
+    const { rows: [{ id }] } = await db.query(
+      "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('Fixture', 'Estudiante', $1, $2) RETURNING id",
+      [String(numero).padStart(10, "0"), correo]
+    );
+    await db.query(
+      "INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena) VALUES ($1, $2, 'fixture', FALSE)",
+      [id, correo]
+    );
+    await db.query("INSERT INTO estudiante (usuario_id, carrera, ciclo) VALUES ($1, 'Computación', '1')", [id]);
+    return id;
+  }
+
   beforeAll(async () => {
     db = obtenerPool();
     const { rows: [entorno] } = await db.query(
@@ -96,6 +110,7 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await db.query("INSERT INTO biometria_lector (id, laboratorio_id, capacidad) VALUES ($1,$2,6),($3,$4,6)",
       [lector, laboratorio, lectorAjeno, otro.body.data.laboratorio.id]);
     pc = (await get("/ocupacion/laboratorios/" + laboratorio)).body.data.computadoras[0].id;
+    pc2 = (await get("/ocupacion/laboratorios/" + laboratorio)).body.data.computadoras[1].id;
     backend = iniciarRecepcionMQTT();
     await once(backend, "connect");
     cliente = mqtt.connect(brokerPrueba);
@@ -275,5 +290,41 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     });
     expect(referenciaBiometrica.verificarAsociacion(actual)).toBe(true);
     expect((await post(`/biometria/huellas/${alumno}/confirmar`, { captura_id: nueva.captura_id })).status).toBe(400);
+  });
+
+  test("prefiere la referencia ACTIVA frente a una REVOCADA antigua del mismo lector y slot", async () => {
+    await presente();
+    await esperar(80);
+    const activa = (await db.query("SELECT * FROM huella_estudiante WHERE usuario_id = $1", [alumno])).rows[0];
+    expect(activa.estado).toBe("ACTIVA");
+    const antiguo = await crearEstudiante(90);
+    await db.query(
+      `INSERT INTO huella_estudiante
+         (usuario_id, dispositivo_id, slot, enrolamiento_id, referencia_hmac,
+          referencia_version, asociacion_mac, asociacion_version, version, estado)
+       VALUES ($1, $2, $3, $4, $5, 1, $6, 1, 1, 'REVOCADA')`,
+      [antiguo, activa.dispositivo_id, activa.slot, "f".repeat(64), "e".repeat(64), "d".repeat(64)]
+    );
+
+    const { rows: [sesionAbierta] } = await db.query(
+      "SELECT id FROM sesion_practica WHERE laboratorio_id = $1 AND estado = 'ABIERTA' ORDER BY id DESC LIMIT 1",
+      [laboratorio]
+    );
+    let nuevaSesion = sesionAbierta?.id;
+    if (!nuevaSesion) {
+      const abierta = await post("/ocupacion/laboratorios/" + laboratorio + "/sesiones");
+      nuevaSesion = abierta.body.data.sesion.id;
+    }
+    expect((await post("/reservas", { sesionId: nuevaSesion, computadoraId: pc }, alumno)).status).toBe(201);
+    expect((await post("/reservas", { sesionId: nuevaSesion, computadoraId: pc2 }, antiguo)).status).toBe(201);
+
+    const activar = await post("/biometria/identificacion");
+    expect(activar.status).toBe(202);
+    const modoActual = activar.body.data.modo_id;
+    expect(await siguiente("IDENTIFICAR")).toMatchObject({ modo_id: modoActual });
+    const eventoId = "activa-vs-revocada-01";
+    await emitir("IDENTIFICACION", { modo_id: modoActual, evento_id: eventoId, slot: activa.slot });
+    expect(await siguiente("RESULTADO_ASISTENCIA"))
+      .toMatchObject({ resultado: "AUTORIZADA", evento_id: eventoId });
   });
 });
