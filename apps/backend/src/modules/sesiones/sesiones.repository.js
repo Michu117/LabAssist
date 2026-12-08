@@ -26,11 +26,37 @@ async function revisarApertura(db, laboratorioId) {
   return estado;
 }
 
-async function abrir(db, laboratorioId, actor) {
+async function buscarAsignatura(db, id) {
+  const { rows } = await db.query(
+    `SELECT a.id, a.nombre, ci.id AS ciclo_id, ci.nombre AS ciclo,
+            ca.id AS carrera_id, ca.nombre AS carrera
+       FROM asignatura a
+       JOIN ciclo ci ON ci.id = a.ciclo_id
+       JOIN carrera ca ON ca.id = ci.carrera_id
+      WHERE a.id = $1`,
+    [id]
+  );
+  return rows[0] || null;
+}
+
+async function buscarPeriodoVigente(db, id) {
+  const { rows } = await db.query(
+    `SELECT id, nombre, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin,
+            (timezone('America/Guayaquil', clock_timestamp())::date
+              BETWEEN fecha_inicio AND fecha_fin) AS vigente
+       FROM periodo_academico WHERE id = $1`,
+    [id]
+  );
+  return rows[0] || null;
+}
+
+async function abrir(db, laboratorioId, actor, { asignaturaId = null, periodoId = null } = {}) {
   const { rows: [sesion] } = await db.query(
-    `INSERT INTO sesion_practica (laboratorio_id, inicio, estado, abierta_por_id, abierta_por_nombre)
-     VALUES ($1, clock_timestamp(), 'ABIERTA', $2, $3) RETURNING *`,
-    [laboratorioId, actor.id, actor.nombre]
+    `INSERT INTO sesion_practica
+       (laboratorio_id, inicio, estado, abierta_por_id, abierta_por_nombre,
+        asignatura_id, periodo_id)
+     VALUES ($1, clock_timestamp(), 'ABIERTA', $2, $3, $4, $5) RETURNING *`,
+    [laboratorioId, actor.id, actor.nombre, asignaturaId, periodoId]
   );
   return sesion;
 }
@@ -73,4 +99,14 @@ async function finalizar(db, sesionId, actor) {
   return sesion;
 }
 
-module.exports = { bloquearLaboratorio, cambiarHabilitacion, revisarApertura, abrir, bloquearSesion, tieneOcupaciones, finalizar };
+module.exports = {
+  bloquearLaboratorio,
+  cambiarHabilitacion,
+  revisarApertura,
+  buscarAsignatura,
+  buscarPeriodoVigente,
+  abrir,
+  bloquearSesion,
+  tieneOcupaciones,
+  finalizar,
+};

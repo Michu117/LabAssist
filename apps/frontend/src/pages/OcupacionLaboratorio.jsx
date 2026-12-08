@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { abrirSesion, consultarOcupante, consultarPlano, finalizarSesion, listarLaboratorios } from "../api/ocupacion";
+import { obtenerOpciones } from "../api/reportes";
 import { MensajeError, MensajeExito } from "../components/Mensajes";
 import { useSondeo } from "../hooks/useSondeo";
 import "./OcupacionLaboratorio.css";
@@ -26,7 +27,7 @@ function Equipo({ pc, seleccionado, seleccionar }) {
   );
 }
 
-function PlanoLaboratorio({ laboratorioId }) {
+function PlanoLaboratorio({ laboratorioId, opciones }) {
   const [revision, setRevision] = useState(0);
   const resultado = useSondeo(consultarPlano, laboratorioId, revision);
   const [seleccion, setSeleccion] = useState(null);
@@ -34,6 +35,8 @@ function PlanoLaboratorio({ laboratorioId }) {
   const [guardando, setGuardando] = useState(false);
   const [errorAccion, setErrorAccion] = useState(null);
   const [mensaje, setMensaje] = useState("");
+  const [asignaturaId, setAsignaturaId] = useState("");
+  const [periodoId, setPeriodoId] = useState("");
   const pcOcupada = resultado?.data?.computadoras.find((pc) => pc.id === seleccion && pc.estado === "Ocupada");
   const pcId = pcOcupada?.id;
 
@@ -79,7 +82,10 @@ function PlanoLaboratorio({ laboratorioId }) {
     setMensaje("");
     try {
       if (abierta) await finalizarSesion(laboratorioId, sesion.id, ocupada);
-      else await abrirSesion(laboratorioId);
+      else await abrirSesion(laboratorioId, {
+        ...(asignaturaId ? { asignatura_id: Number(asignaturaId) } : {}),
+        ...(periodoId ? { periodo_id: Number(periodoId) } : {}),
+      });
       setMensaje(abierta ? "Laboratorio desactivado y sesión finalizada." : "Laboratorio activado y sesión abierta.");
       setRevision((valor) => valor + 1);
     } catch (error) {
@@ -129,6 +135,41 @@ function PlanoLaboratorio({ laboratorioId }) {
           <dt>Estudiantes presentes</dt><dd>{estadisticas.presentes ?? "Pendiente"}</dd>
         </dl>
         {!plano.asistencia_integrada && <p>La integración de asistencia biométrica está pendiente.</p>}
+        {abierta && (sesion.asignatura_id || sesion.periodo_id) && (
+          <p>
+            Contexto académico: {(() => {
+              const asignatura = opciones?.asignaturas?.find((item) => item.id === sesion.asignatura_id);
+              return asignatura
+                ? `${asignatura.codigo ? `${asignatura.codigo} · ` : ""}${asignatura.nombre} · ${asignatura.ciclo}${asignatura.paralelo ? ` ${asignatura.paralelo}` : ""} (${asignatura.carrera})`
+                : "Sin asignatura";
+            })()}
+            {sesion.periodo_id && ` · ${opciones?.periodos?.find((item) => item.id === sesion.periodo_id)?.nombre || "Período vinculado"}`}
+          </p>
+        )}
+        {!abierta && (
+          <div className="fila">
+            <label>
+              Asignatura de la sesión (opcional)
+              <select value={asignaturaId} onChange={(evento) => setAsignaturaId(evento.target.value)} disabled={guardando}>
+                <option value="">Sin asignatura</option>
+                {opciones?.asignaturas?.map((asignatura) => (
+                  <option key={asignatura.id} value={asignatura.id}>
+                    {asignatura.codigo ? `${asignatura.codigo} · ` : ""}{asignatura.nombre} · {asignatura.ciclo}{asignatura.paralelo ? ` ${asignatura.paralelo}` : ""} ({asignatura.carrera})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Período académico (opcional)
+              <select value={periodoId} onChange={(evento) => setPeriodoId(evento.target.value)} disabled={guardando}>
+                <option value="">Sin período</option>
+                {opciones?.periodos?.map((periodo) => (
+                  <option key={periodo.id} value={periodo.id}>{periodo.nombre}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
       </div>
       {plano.computadoras.length === 0 && <p className="vacio">Este laboratorio aún no tiene computadoras registradas.</p>}
       {ubicadas.length > 0 && (
@@ -165,6 +206,7 @@ function PlanoLaboratorio({ laboratorioId }) {
 
 export function OcupacionLaboratorio() {
   const [laboratorios, setLaboratorios] = useState(null);
+  const [opciones, setOpciones] = useState(null);
   const [seleccionLaboratorio, setSeleccionLaboratorio] = useState(null);
   const [error, setError] = useState(null);
   const [intento, setIntento] = useState(0);
@@ -179,6 +221,10 @@ export function OcupacionLaboratorio() {
     }).catch((problema) => vigente && setError(problema));
     return () => { vigente = false; };
   }, [intento]);
+
+  useEffect(() => {
+    obtenerOpciones().then(setOpciones).catch(() => setOpciones(null));
+  }, []);
 
   return (
     <section className="tarjeta ancho ocupacion">
@@ -195,7 +241,7 @@ export function OcupacionLaboratorio() {
           <select id="laboratorio-ocupacion" value={laboratorioId} onChange={(evento) => setSeleccionLaboratorio({ id: Number(evento.target.value) })}>
             {laboratorios.map((lab) => <option key={lab.id} value={lab.id}>{lab.nombre}</option>)}
           </select>
-          <PlanoLaboratorio key={laboratorioId} laboratorioId={laboratorioId} />
+          <PlanoLaboratorio key={laboratorioId} laboratorioId={laboratorioId} opciones={opciones} />
         </>
       )}
     </section>

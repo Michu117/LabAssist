@@ -20,6 +20,7 @@ export function Layout() {
           {usuario && <Link to="/perfil">Perfil</Link>}
           {esTecnico && <Link to="/ocupacion">Ocupación de laboratorio</Link>}
           {esTecnico && <Link to="/laboratorios">Gestión de Laboratorios</Link>}
+          {esTecnico && <Link to="/reportes">Reportes</Link>}
           {usuario?.tipo === "ESTUDIANTE" && <Link to="/reservas">Reservar PC</Link>}
           {esTecnico && <Link to="/usuarios">Usuarios</Link>}
           {usuario && (

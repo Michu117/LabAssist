@@ -21,7 +21,7 @@ function responsable(usuario) {
 }
 
 async function abrirSesion(req, res) {
-  const sesion = await servicio.abrirSesion(req.params.laboratorioId, responsable(req.usuario));
+  const sesion = await servicio.abrirSesion(req.params.laboratorioId, responsable(req.usuario), req.body);
   res.status(201).json({ ok: true, data: { sesion } });
 }
 

@@ -9,6 +9,7 @@ const biometriaRoutes = require("./modules/biometria/biometria.routes");
 const reservasRoutes = require("./modules/reservas/reservas.routes");
 const ocupacionRoutes = require("./modules/ocupacion/ocupacion.routes");
 const laboratoriosRoutes = require("./modules/laboratorios/laboratorios.routes");
+const reportesRoutes = require("./modules/reportes/reportes.routes");
 const { manejarNoEncontrado, manejarError } = require("./middlewares/error");
 
 const app = express();
@@ -23,6 +24,7 @@ app.use("/api/v1/biometria", biometriaRoutes);
 app.use("/api/v1/reservas", reservasRoutes);
 app.use("/api/v1/ocupacion", ocupacionRoutes);
 app.use("/api/v1/laboratorios", laboratoriosRoutes);
+app.use("/api/v1/reportes", reportesRoutes);
 
 app.use(manejarNoEncontrado);
 app.use(manejarError);

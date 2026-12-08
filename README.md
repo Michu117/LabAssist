@@ -197,6 +197,19 @@ Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs
 | POST | `/biometria/capturas` | Activar captura de huella | Técnico Docente |
 | GET | `/biometria/capturas/:id` | Consultar estado de captura | Técnico Docente |
 | POST | `/biometria/identificacion` | Activar el modo de identificación del lector | Técnico Docente |
+| GET | `/reportes/opciones` | Opciones de filtros y limitaciones de reportes | Técnico Docente |
+| GET | `/reportes/periodos` | Listar períodos académicos | Técnico Docente |
+| POST | `/reportes/periodos` | Registrar período académico | Técnico Docente |
+| PATCH | `/reportes/periodos/:id` | Actualizar período académico | Técnico Docente |
+| POST | `/reportes/asignaturas` | Crear asignatura y reutilizar/crear carrera y ciclo | Técnico Docente |
+| GET | `/reportes/asistencia` | Consultar reporte de asistencia | Técnico Docente |
+| GET | `/reportes/utilizacion` | Consultar reporte de utilización | Técnico Docente |
+| GET | `/reportes/consultas/:consultaId/pdf` | Descargar PDF de una consulta | Técnico Docente |
+
+El módulo de reportes se documenta en
+[`docs/requerimientos/HU-06-reportes.md`](docs/requerimientos/HU-06-reportes.md).
+El PDF se genera en el backend desde la instantánea de la consulta, no desde el
+navegador.
 
 El flujo MMR-02 requiere que un Técnico Docente active primero una captura en
 `POST /biometria/capturas`. El backend publica una orden por MQTT; la ESP32/AS608

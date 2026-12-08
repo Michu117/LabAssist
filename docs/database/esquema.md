@@ -50,3 +50,51 @@ La migración `003_mmr02_biometria.sql` agrega:
 En el alcance actual la plantilla se almacena en PostgreSQL sin cifrado. El
 backend publica la orden por MQTT y la ESP32/AS608 devuelve la plantilla real
 en Base64. La sesión se marca como `USADA` cuando se registra el estudiante.
+
+## MMR-03: reservas, sesiones y reportes
+
+Las migraciones `005` a `010` agregan el dominio de reservas y ocupación:
+`laboratorio`, `computadora`, `sesion_practica`, `sesion_practica_estudiante`,
+`reserva`, posiciones de equipos, código de laboratorio, sesiones manuales y
+lectores biométricos. No se repiten aquí sus columnas; el detalle está en los
+archivos de migración y en las pruebas de integración.
+
+La migración `011_mmr03_reportes.sql` agrega:
+
+| Tabla | Columnas | Restricciones |
+| --- | --- | --- |
+| `periodo_academico` | `id`, `nombre`, `fecha_inicio`, `fecha_fin`, `creado_en` | `id` PK; `nombre` único; `fecha_inicio <= fecha_fin` |
+| `reporte_emision` | `id`, `consulta_id`, `tecnico_id`, `tipo`, `formato`, `emitido_en`, `filtros`, `resumen`, `archivo` | `id` PK; FK `tecnico_id → tecnico_docente`; `tipo` en `ASISTENCIA`/`UTILIZACION`; `formato` en `PDF`/`EXCEL` |
+
+`filtros` y `resumen` son `JSONB`. La tabla registra únicamente emisiones de PDF
+completadas; no almacena el archivo ni sustituye una firma digital. Los índices
+de la misma migración aceleran las consultas de asistencia y utilización por
+fecha, laboratorio y carrera/ciclo.
+
+La migración `012_mmr03_academico.sql` normaliza el catálogo académico y agrega:
+
+| Tabla/campo | Relación y propósito |
+| --- | --- |
+| `carrera(id, nombre)` | Catálogo normalizado; se completa desde los valores existentes de `estudiante.carrera`. |
+| `ciclo(id, carrera_id, nombre)` | Cada ciclo pertenece a una carrera; la columna `paralelo` se añade después en `013`. |
+| `asignatura(id, ciclo_id, codigo, nombre)` | Cada asignatura pertenece a un ciclo; el código es obligatorio y único para altas nuevas; nombres repetidos son válidos si el código difiere. |
+| `estudiante.ciclo_id` | FK opcional al ciclo normalizado; se conserva `carrera`/`ciclo` por compatibilidad. Los flujos de alta y edición sincronizan ambas representaciones. |
+| `sesion_practica.asignatura_id`, `periodo_id` | Contexto académico opcional definido al abrir una sesión. |
+| `reserva.asignatura_id`, `periodo_id` | FKs opcionales copiadas desde la sesión al reservar; identifican el contexto histórico de cada reserva. |
+
+No se infiere asignatura ni período para reservas históricas: las fuentes anteriores
+no los registraban. Al abrir una sesión con período, la fecha local
+`America/Guayaquil` debe estar dentro de sus extremos; al reservar se vuelve a
+validar que el período siga vigente. El período es calendario académico, distinto
+del ciclo curricular. Para datos históricos sin contexto de sesión, los reportes
+conservan el respaldo de carrera/ciclo del estudiante.
+
+La migración `013_mmr03_paralelo_codigo_asignatura.sql` agrega `ciclo.paralelo`,
+permite ciclos de igual número en distintos paralelos, permite asignaturas con el
+mismo nombre y códigos distintos, y crea un índice único para los códigos
+informados. El API exige código para nuevas altas; los registros heredados sin
+código no reciben un valor inventado.
+
+Incidencias sigue sin historial. El alcance aclarado es fallas de computadoras;
+`computadora.estado_fisico` continúa siendo un estado actual y no sustituye un
+evento histórico de falla.

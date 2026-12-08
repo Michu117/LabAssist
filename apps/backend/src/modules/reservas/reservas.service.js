@@ -55,6 +55,9 @@ async function reservar(estudianteId, { sesionId, computadoraId }) {
     }
 
     const sesion = await sesionAbierta(cliente, sesionId, true);
+    if (!sesion.periodo_vigente) {
+      throw new ErrorApi(409, "PERIODO_FUERA_DE_RANGO", "La fecha actual no pertenece al período académico de la sesión");
+    }
     if (!sesion.admite_reservas) throw sesionCerrada();
     const pc = await repositorio.bloquearComputadora(cliente, computadoraId, sesion.laboratorio_id);
     if (!pc) {

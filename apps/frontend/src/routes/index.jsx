@@ -13,6 +13,7 @@ import { RestablecerContrasena } from "../pages/RestablecerContrasena";
 import { Reservas } from "../pages/Reservas";
 import { OcupacionLaboratorio } from "../pages/OcupacionLaboratorio";
 import { GestionLaboratorios } from "../pages/GestionLaboratorios";
+import { Reportes } from "../pages/Reportes";
 
 export function Rutas() {
   return (
@@ -43,6 +44,7 @@ export function Rutas() {
         <Route element={<RutaProtegida tipo="TECNICO_DOCENTE" />}>
           <Route path="/ocupacion" element={<OcupacionLaboratorio />} />
           <Route path="/laboratorios" element={<GestionLaboratorios />} />
+          <Route path="/reportes" element={<Reportes />} />
           <Route path="/usuarios" element={<Usuarios />} />
           <Route path="/usuarios/nuevo" element={<UsuarioNuevo />} />
           <Route path="/usuarios/:id" element={<UsuarioDetalle />} />

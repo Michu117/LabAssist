@@ -17,6 +17,15 @@ function nombreLaboratorio(sesion) {
     : sesion.laboratorio;
 }
 
+function contextoAcademico(sesion) {
+  if (!sesion.asignatura && !sesion.periodo) return null;
+  const asignatura = sesion.asignatura
+    ? `${sesion.asignatura_codigo ? `${sesion.asignatura_codigo} · ` : ""}${sesion.asignatura}`
+      + `${sesion.ciclo ? ` · ${sesion.ciclo}${sesion.paralelo ? ` ${sesion.paralelo}` : ""}` : ""}`
+    : null;
+  return [asignatura, sesion.periodo].filter(Boolean).join(" · ");
+}
+
 async function consultarReservas() {
   const [{ sesiones }, activa] = await Promise.all([listarSesiones(), consultarReservaActiva()]);
   return { sesiones, activa };
@@ -135,6 +144,7 @@ export function Reservas() {
               <div className="elemento-datos">
                 <strong className="elemento-nombre">{nombreLaboratorio(actual)}</strong>
                 <span className="elemento-meta">Sesión abierta · {fecha(actual.inicio)}</span>
+                {contextoAcademico(actual) && <span className="elemento-meta">{contextoAcademico(actual)}</span>}
                 <span className="elemento-meta">{actual.cantidad_computadoras} computadoras · {actual.cantidad_disponibles} disponibles</span>
                 {!actual.admite_reservas && <span className="elemento-meta">Plazo de reserva cerrado</span>}
               </div>

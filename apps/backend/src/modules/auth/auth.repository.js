@@ -82,8 +82,18 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
     const usuarioId = rows[0].id;
 
     await cliente.query(
-      `INSERT INTO estudiante (usuario_id, carrera, ciclo)
-       VALUES ($1, $2, $3)`,
+      `WITH carrera_creada AS (
+         INSERT INTO carrera (nombre) VALUES ($2)
+         ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre
+         RETURNING id
+       ), ciclo_creado AS (
+         INSERT INTO ciclo (carrera_id, nombre, paralelo)
+         SELECT carrera_creada.id, $3, NULL FROM carrera_creada
+         ON CONFLICT (carrera_id, nombre, paralelo) DO UPDATE SET nombre = EXCLUDED.nombre
+         RETURNING id
+       )
+       INSERT INTO estudiante (usuario_id, carrera, ciclo, ciclo_id)
+       SELECT $1, $2, $3, ciclo_creado.id FROM ciclo_creado`,
       [usuarioId, carrera, ciclo]
     );
     await cliente.query(

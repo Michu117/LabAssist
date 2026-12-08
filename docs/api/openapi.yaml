@@ -26,6 +26,8 @@ tags:
     description: Plano y estadísticas de ocupación para el Técnico Docente
   - name: Laboratorios
     description: Alta de laboratorios y consulta de inventario para el Técnico Docente
+  - name: Reportes
+    description: Consultas de asistencia/utilización, períodos académicos y exportación PDF para el Técnico Docente
 
 security: []
 
@@ -732,6 +734,12 @@ paths:
           in: path
           required: true
           schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SesionAbrirEntrada"
       responses:
         "200":
           description: Plano, estadísticas y auditoría de sesión sin datos de estudiantes
@@ -1090,6 +1098,409 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /reportes/opciones:
+    get:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Listar laboratorios, carreras, ciclos, asignaturas, períodos y limitaciones reales del modelo
+      responses:
+        "200":
+          description: Opciones de filtros y limitaciones declaradas
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    $ref: "#/components/schemas/OpcionesReportes"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/periodos:
+    get:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Listar períodos académicos
+      responses:
+        "200":
+          description: Períodos registrados
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [periodos]
+                    properties:
+                      periodos:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/PeriodoAcademico"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Registrar un período académico
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PeriodoEntrada"
+      responses:
+        "201":
+          description: Período registrado
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [periodo]
+                    properties:
+                      periodo:
+                        $ref: "#/components/schemas/PeriodoAcademico"
+        "400":
+          description: Datos inválidos o fecha_inicio posterior a fecha_fin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Nombre de período duplicado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/periodos/{id}:
+    patch:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Actualizar un período académico
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PeriodoActualizacion"
+      responses:
+        "200":
+          description: Período actualizado
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [periodo]
+                    properties:
+                      periodo:
+                        $ref: "#/components/schemas/PeriodoAcademico"
+        "400":
+          description: Datos inválidos o fecha_inicio posterior a fecha_fin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Período inexistente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Nombre duplicado o cambio de fechas que dejaría sesiones/reservas vinculadas fuera del período
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/asignaturas:
+    post:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Registrar una asignatura y reutilizar o crear su carrera y ciclo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AsignaturaEntrada"
+      responses:
+        "201":
+          description: Asignatura registrada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [asignatura]
+                    properties:
+                      asignatura:
+                        $ref: "#/components/schemas/Asignatura"
+        "400":
+          description: Datos inválidos
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Código de asignatura duplicado
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/asistencia:
+    get:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Consultar el reporte de asistencia y guardar una instantánea para el PDF
+      parameters:
+        - $ref: "#/components/parameters/PeriodoId"
+        - $ref: "#/components/parameters/LaboratorioId"
+        - $ref: "#/components/parameters/Carrera"
+        - $ref: "#/components/parameters/Ciclo"
+        - $ref: "#/components/parameters/Paralelo"
+        - $ref: "#/components/parameters/AsignaturaId"
+        - $ref: "#/components/parameters/FechaInicio"
+        - $ref: "#/components/parameters/FechaFin"
+      responses:
+        "200":
+          description: Reporte de asistencia con resumen, detalle, gráficos y avisos
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    $ref: "#/components/schemas/Reporte"
+        "400":
+          description: Filtros inválidos o rango de fechas invertido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Laboratorio, período o asignatura inexistente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/utilizacion:
+    get:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Consultar el reporte de utilización y guardar una instantánea para el PDF
+      parameters:
+        - $ref: "#/components/parameters/PeriodoId"
+        - $ref: "#/components/parameters/LaboratorioId"
+        - $ref: "#/components/parameters/Carrera"
+        - $ref: "#/components/parameters/Ciclo"
+        - $ref: "#/components/parameters/Paralelo"
+        - $ref: "#/components/parameters/AsignaturaId"
+        - $ref: "#/components/parameters/FechaInicio"
+        - $ref: "#/components/parameters/FechaFin"
+      responses:
+        "200":
+          description: Reporte de utilización con resumen, detalle, gráficos y avisos
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    $ref: "#/components/schemas/Reporte"
+        "400":
+          description: Filtros inválidos o rango de fechas invertido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Laboratorio, período o asignatura inexistente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /reportes/consultas/{consultaId}/pdf:
+    get:
+      tags: [Reportes]
+      security:
+        - bearerAuth: []
+      summary: Descargar el PDF de una consulta previa del mismo Técnico Docente
+      parameters:
+        - name: consultaId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: PDF generado con la instantánea de la consulta
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+            Content-Disposition:
+              schema: { type: string }
+            X-Reporte-Consulta:
+              schema: { type: string, format: uuid }
+            X-Reporte-Tipo:
+              schema: { type: string, enum: [ASISTENCIA, UTILIZACION] }
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+        "400":
+          description: Identificador de consulta inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: JWT ausente o inválido
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: Se requiere el rol Técnico Docente y completar el cambio obligatorio de contraseña
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Consulta inexistente o de otro Técnico Docente
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "410":
+          description: Instantánea vencida; debe consultarse de nuevo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1146,6 +1557,46 @@ components:
       schema:
         type: string
         pattern: "^[a-f0-9]{64}$"
+    PeriodoId:
+      name: periodo_id
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1 }
+    LaboratorioId:
+      name: laboratorio_id
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1 }
+    Carrera:
+      name: carrera
+      in: query
+      required: false
+      schema: { type: string, maxLength: 100 }
+    Ciclo:
+      name: ciclo
+      in: query
+      required: false
+      schema: { type: string, maxLength: 20 }
+    AsignaturaId:
+      name: asignatura_id
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1 }
+    Paralelo:
+      name: paralelo
+      in: query
+      required: false
+      schema: { type: string, maxLength: 20 }
+    FechaInicio:
+      name: fecha_inicio
+      in: query
+      required: false
+      schema: { type: string, format: date }
+    FechaFin:
+      name: fecha_fin
+      in: query
+      required: false
+      schema: { type: string, format: date }
 
   schemas:
     AltaLaboratorio:
@@ -1295,7 +1746,7 @@ components:
 
     SesionManual:
       type: object
-      required: [id, laboratorio_id, estado, inicio, fin, abierta_por_id, abierta_por_nombre, finalizada_por_id, finalizada_por_nombre]
+      required: [id, laboratorio_id, estado, inicio, fin, abierta_por_id, abierta_por_nombre, finalizada_por_id, finalizada_por_nombre, asignatura_id, periodo_id]
       properties:
         id: { type: integer }
         laboratorio_id: { type: integer }
@@ -1306,10 +1757,12 @@ components:
         abierta_por_nombre: { type: string }
         finalizada_por_id: { type: integer, nullable: true }
         finalizada_por_nombre: { type: string, nullable: true }
+        asignatura_id: { type: integer, nullable: true }
+        periodo_id: { type: integer, nullable: true }
 
     SesionReservable:
       type: object
-      required: [id, laboratorio, laboratorio_codigo, cantidad_computadoras, cantidad_disponibles, estado, inicio, fin, admite_reservas, vence_reserva_en]
+      required: [id, laboratorio, laboratorio_codigo, cantidad_computadoras, cantidad_disponibles, estado, inicio, fin, admite_reservas, periodo_vigente, vence_reserva_en]
       properties:
         id: { type: integer }
         laboratorio: { type: string }
@@ -1320,7 +1773,16 @@ components:
         inicio: { type: string, format: date-time }
         fin: { type: string, format: date-time, nullable: true }
         admite_reservas: { type: boolean }
+        periodo_vigente: { type: boolean }
         vence_reserva_en: { type: string, format: date-time }
+        asignatura_id: { type: integer, nullable: true }
+        asignatura_codigo: { type: string, nullable: true }
+        asignatura: { type: string, nullable: true }
+        periodo_id: { type: integer, nullable: true }
+        periodo: { type: string, nullable: true }
+        carrera: { type: string, nullable: true }
+        ciclo: { type: string, nullable: true }
+        paralelo: { type: string, nullable: true }
 
     ComputadoraReservable:
       type: object
@@ -1350,6 +1812,12 @@ components:
         creada_en: { type: string, format: date-time }
         vence_en: { type: string, format: date-time }
         estado_pc: { type: string, enum: [Reservada, Ocupada] }
+        asignatura_codigo: { type: string, nullable: true }
+        asignatura: { type: string, nullable: true }
+        carrera: { type: string, nullable: true }
+        ciclo: { type: string, nullable: true }
+        paralelo: { type: string, nullable: true }
+        periodo: { type: string, nullable: true }
 
     ReservaPcActiva:
       anyOf:
@@ -1400,6 +1868,17 @@ components:
                 - NO_ENCONTRADO
                 - CAPTURA_INVALIDA
                 - CAMBIO_CONTRASENA_OBLIGATORIO
+                - PERIODO_DUPLICADO
+                - PERIODO_FECHAS_VINCULADAS
+                - PERIODO_FUERA_DE_RANGO
+                - ASIGNATURA_CODIGO_DUPLICADO
+                - ASIGNATURA_NO_ENCONTRADA
+                - FILTROS_INCOMPATIBLES
+                - CONSULTA_EXPIRADA
+                - LABORATORIO_NO_ENCONTRADO
+                - PERIODO_NO_ENCONTRADO
+                - CONSULTA_NO_ENCONTRADA
+                - TIPO_REPORTE
                 - INTERNO
             mensaje:
               type: string
@@ -1630,6 +2109,154 @@ components:
           type: string
           maxLength: 20
           description: Solo si el usuario es estudiante
+
+    PeriodoAcademico:
+      type: object
+      required: [id, nombre, fecha_inicio, fecha_fin]
+      properties:
+        id: { type: integer }
+        nombre: { type: string, maxLength: 100 }
+        fecha_inicio: { type: string, format: date }
+        fecha_fin: { type: string, format: date }
+
+    PeriodoEntrada:
+      type: object
+      additionalProperties: false
+      required: [nombre, fecha_inicio, fecha_fin]
+      properties:
+        nombre: { type: string, minLength: 1, maxLength: 100 }
+        fecha_inicio: { type: string, format: date }
+        fecha_fin: { type: string, format: date }
+
+    PeriodoActualizacion:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        nombre: { type: string, minLength: 1, maxLength: 100 }
+        fecha_inicio: { type: string, format: date }
+        fecha_fin: { type: string, format: date }
+
+    SesionAbrirEntrada:
+      type: object
+      additionalProperties: false
+      properties:
+        asignatura_id: { type: integer, minimum: 1, nullable: true }
+        periodo_id: { type: integer, minimum: 1, nullable: true }
+
+    AsignaturaEntrada:
+      type: object
+      additionalProperties: false
+      required: [carrera, ciclo, nombre, codigo]
+      properties:
+        carrera: { type: string, minLength: 1, maxLength: 100 }
+        ciclo: { type: string, minLength: 1, maxLength: 20 }
+        paralelo: { type: string, minLength: 1, maxLength: 20 }
+        nombre: { type: string, minLength: 1, maxLength: 100 }
+        codigo: { type: string, minLength: 1, maxLength: 30, description: Código único de la asignatura }
+
+    Asignatura:
+      type: object
+      required: [id, nombre, codigo, ciclo_id, ciclo, paralelo, carrera_id, carrera]
+      properties:
+        id: { type: integer }
+        nombre: { type: string }
+        codigo: { type: string, nullable: true }
+        ciclo_id: { type: integer }
+        ciclo: { type: string }
+        paralelo: { type: string, nullable: true }
+        carrera_id: { type: integer }
+        carrera: { type: string }
+
+    OpcionesReportes:
+      type: object
+      required: [laboratorios, carreras, ciclos, asignaturas, periodos, tipos, limitaciones]
+      properties:
+        laboratorios:
+          type: array
+          items:
+            type: object
+            required: [id, codigo, nombre]
+            properties:
+              id: { type: integer }
+              codigo: { type: string, nullable: true }
+              nombre: { type: string }
+        carreras:
+          type: array
+          items: { type: string }
+        ciclos:
+          type: array
+          items:
+            type: object
+            required: [carrera, ciclo, paralelo]
+            properties:
+              carrera: { type: string }
+              ciclo: { type: string }
+              paralelo: { type: string, nullable: true }
+              id: { type: integer, nullable: true }
+              carrera_id: { type: integer, nullable: true }
+        asignaturas:
+          type: array
+          items:
+            $ref: "#/components/schemas/Asignatura"
+        periodos:
+          type: array
+          items:
+            $ref: "#/components/schemas/PeriodoAcademico"
+        tipos:
+          type: array
+          items:
+            type: object
+            required: [valor, etiqueta]
+            properties:
+              valor: { type: string, enum: [ASISTENCIA, UTILIZACION] }
+              etiqueta: { type: string }
+        limitaciones:
+          type: object
+          additionalProperties:
+            type: object
+            required: [disponible, motivo]
+            properties:
+              disponible: { type: boolean }
+              motivo: { type: string }
+
+    Reporte:
+      type: object
+      required: [consulta_id, tipo, filtros, corte, resumen, detalle, graficos, avisos]
+      properties:
+        consulta_id:
+          type: string
+          format: uuid
+          description: Identificador de la instantánea usada para generar el PDF
+        tipo:
+          type: string
+          enum: [ASISTENCIA, UTILIZACION]
+        corte:
+          type: string
+          format: date-time
+        filtros:
+          type: object
+          description: Filtros efectivos, incluido período, zona horaria y criterio de fechas
+        resumen:
+          type: object
+          description: Totales de asistencia o utilización calculados en el servidor
+        detalle:
+          type: array
+          items:
+            type: object
+            description: Registro estudiante-sesión o intervalo de utilización
+        graficos:
+          type: object
+          required: [seleccion]
+          properties:
+            seleccion:
+              type: array
+              items:
+                type: object
+                description: Gráfico pertinente con título, unidad, items y condición
+        avisos:
+          type: array
+          items: { type: string }
 
   responses:
     Validacion:

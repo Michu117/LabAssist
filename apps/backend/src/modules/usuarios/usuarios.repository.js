@@ -44,7 +44,20 @@ async function actualizarPerfil(pool, id, datos) {
     );
     if (carrera !== undefined) {
       await cliente.query(
-        "UPDATE estudiante SET carrera = $1, ciclo = $2 WHERE usuario_id = $3",
+        `WITH carrera_creada AS (
+           INSERT INTO carrera (nombre) VALUES ($1)
+           ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre
+           RETURNING id
+         ), ciclo_creado AS (
+           INSERT INTO ciclo (carrera_id, nombre, paralelo)
+           SELECT carrera_creada.id, $2, NULL FROM carrera_creada
+           ON CONFLICT (carrera_id, nombre, paralelo) DO UPDATE SET nombre = EXCLUDED.nombre
+           RETURNING id
+         )
+         UPDATE estudiante
+            SET carrera = $1, ciclo = $2, ciclo_id = ciclo_creado.id
+           FROM ciclo_creado
+          WHERE usuario_id = $3`,
         [carrera, ciclo, id]
       );
     }
@@ -144,7 +157,20 @@ async function actualizarUsuario(pool, id, datos) {
     );
     if (carrera !== undefined) {
       await cliente.query(
-        "UPDATE estudiante SET carrera = $1, ciclo = $2 WHERE usuario_id = $3",
+        `WITH carrera_creada AS (
+           INSERT INTO carrera (nombre) VALUES ($1)
+           ON CONFLICT (nombre) DO UPDATE SET nombre = EXCLUDED.nombre
+           RETURNING id
+         ), ciclo_creado AS (
+           INSERT INTO ciclo (carrera_id, nombre, paralelo)
+           SELECT carrera_creada.id, $2, NULL FROM carrera_creada
+           ON CONFLICT (carrera_id, nombre, paralelo) DO UPDATE SET nombre = EXCLUDED.nombre
+           RETURNING id
+         )
+         UPDATE estudiante
+            SET carrera = $1, ciclo = $2, ciclo_id = ciclo_creado.id
+           FROM ciclo_creado
+          WHERE usuario_id = $3`,
         [carrera, ciclo, id]
       );
     }

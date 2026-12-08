@@ -1,5 +1,10 @@
 const PLAZO = "s.inicio + INTERVAL '15 minutes'";
 const SESION_ABIERTA = "s.estado = 'ABIERTA' AND l.habilitado";
+const PERIODO_VIGENTE = `(s.periodo_id IS NULL OR EXISTS (
+  SELECT 1 FROM periodo_academico p
+   WHERE p.id = s.periodo_id
+     AND timezone('America/Guayaquil', statement_timestamp())::date BETWEEN p.fecha_inicio AND p.fecha_fin
+))`;
 const SIN_CIERRE = "r.expirada_en IS NULL AND r.cancelada_por_cierre_en IS NULL AND r.ocupacion_finalizada_en IS NULL";
 const VIGENTE = `${SIN_CIERRE} AND (
   r.asistencia_confirmada_en IS NOT NULL OR r.vence_en > statement_timestamp()
@@ -12,15 +17,24 @@ const ESTADO_PC = `CASE WHEN r.asistencia_confirmada_en IS NOT NULL THEN 'Ocupad
 async function listarSesiones(db) {
   const { rows } = await db.query(
     `SELECT s.id, s.inicio, s.fin, s.estado, l.nombre AS laboratorio, l.codigo AS laboratorio_codigo,
-            ${PLAZO} AS vence_reserva_en, ${PLAZO} > statement_timestamp() AS admite_reservas,
+            ${PLAZO} AS vence_reserva_en,
+            (${PLAZO} > statement_timestamp() AND ${PERIODO_VIGENTE}) AS admite_reservas,
+            ${PERIODO_VIGENTE} AS periodo_vigente,
             count(c.id)::int AS cantidad_computadoras,
-            count(c.id) FILTER (WHERE c.estado_fisico = 'NORMAL' AND r.id IS NULL)::int AS cantidad_disponibles
+            count(c.id) FILTER (WHERE c.estado_fisico = 'NORMAL' AND r.id IS NULL)::int AS cantidad_disponibles,
+            s.asignatura_id, a.codigo AS asignatura_codigo, a.nombre AS asignatura,
+            s.periodo_id, p.nombre AS periodo,
+            ci.nombre AS ciclo, ci.paralelo, ca.nombre AS carrera
        FROM sesion_practica s
        JOIN laboratorio l ON l.id = s.laboratorio_id
+       LEFT JOIN asignatura a ON a.id = s.asignatura_id
+       LEFT JOIN ciclo ci ON ci.id = a.ciclo_id
+       LEFT JOIN carrera ca ON ca.id = ci.carrera_id
+       LEFT JOIN periodo_academico p ON p.id = s.periodo_id
        LEFT JOIN computadora c ON c.laboratorio_id = l.id
        LEFT JOIN reserva r ON r.computadora_id = c.id AND ${VIGENTE}
       WHERE ${SESION_ABIERTA}
-      GROUP BY s.id, l.id
+      GROUP BY s.id, l.id, a.id, ci.id, ca.id, p.id
       ORDER BY s.inicio, s.id`,
   );
   return rows;
@@ -37,7 +51,12 @@ async function buscarSesion(db, sesionId, bloquear = false) {
     if (!rowCount) return;
   }
   const { rows } = await db.query(
-    `SELECT s.laboratorio_id, ${PLAZO} > clock_timestamp() AS admite_reservas
+    `SELECT s.laboratorio_id, ${PLAZO} > clock_timestamp() AS admite_reservas,
+            (s.periodo_id IS NULL OR EXISTS (
+              SELECT 1 FROM periodo_academico p
+               WHERE p.id = s.periodo_id
+                 AND timezone('America/Guayaquil', clock_timestamp())::date BETWEEN p.fecha_inicio AND p.fecha_fin
+            )) AS periodo_vigente
        FROM sesion_practica s JOIN laboratorio l ON l.id = s.laboratorio_id
       WHERE s.id = $1 AND ${SESION_ABIERTA}
       ${bloquear ? "FOR SHARE OF s" : ""}`,
@@ -64,12 +83,19 @@ async function buscarActiva(db, estudianteId, soloManual = true) {
   const { rows } = await db.query(
     `SELECT r.id, r.sesion_id, r.computadora_id, c.codigo_pc, l.nombre AS laboratorio,
             s.inicio, r.creada_en, r.vence_en,
+            a.codigo AS asignatura_codigo, a.nombre AS asignatura,
+            ci.nombre AS ciclo, ci.paralelo, ca.nombre AS carrera,
+            p.nombre AS periodo,
             CASE WHEN r.asistencia_confirmada_en IS NULL THEN 'Reservada'
                  ELSE 'Ocupada' END AS estado_pc
        FROM reserva r
        JOIN sesion_practica s ON s.id = r.sesion_id
        JOIN computadora c ON c.id = r.computadora_id
        JOIN laboratorio l ON l.id = r.laboratorio_id
+       LEFT JOIN asignatura a ON a.id = COALESCE(r.asignatura_id, s.asignatura_id)
+       LEFT JOIN ciclo ci ON ci.id = a.ciclo_id
+       LEFT JOIN carrera ca ON ca.id = ci.carrera_id
+       LEFT JOIN periodo_academico p ON p.id = COALESCE(r.periodo_id, s.periodo_id)
       WHERE r.estudiante_id = $1 AND ${VIGENTE}
         ${soloManual ? `AND ${SESION_ABIERTA}` : ""}`,
     [estudianteId]
@@ -115,19 +141,29 @@ async function insertar(db, estudianteId, sesionId, computadoraId) {
   const { rows } = await db.query(
     `WITH reloj AS MATERIALIZED (SELECT clock_timestamp() AS ahora), creada AS (
        INSERT INTO reserva
-         (estudiante_id, sesion_id, computadora_id, laboratorio_id, creada_en, vence_en)
-       SELECT $1, s.id, $3, s.laboratorio_id, reloj.ahora, ${PLAZO}
+         (estudiante_id, sesion_id, computadora_id, laboratorio_id, creada_en, vence_en,
+          asignatura_id, periodo_id)
+       SELECT $1, s.id, $3, s.laboratorio_id, reloj.ahora, ${PLAZO},
+              s.asignatura_id, s.periodo_id
          FROM sesion_practica s JOIN laboratorio l ON l.id = s.laboratorio_id
          CROSS JOIN reloj
         WHERE s.id = $2 AND ${SESION_ABIERTA} AND ${PLAZO} > reloj.ahora
-       RETURNING id, sesion_id, computadora_id, laboratorio_id, creada_en, vence_en
+       RETURNING id, sesion_id, computadora_id, laboratorio_id, creada_en, vence_en,
+                 asignatura_id, periodo_id
      )
      SELECT r.id, r.sesion_id, r.computadora_id, c.codigo_pc, l.nombre AS laboratorio,
-            s.inicio, r.creada_en, r.vence_en, 'Reservada' AS estado_pc
+            s.inicio, r.creada_en, r.vence_en, 'Reservada' AS estado_pc,
+            a.codigo AS asignatura_codigo, a.nombre AS asignatura,
+            ci.nombre AS ciclo, ci.paralelo, ca.nombre AS carrera,
+            p.nombre AS periodo
        FROM creada r
        JOIN sesion_practica s ON s.id = r.sesion_id
        JOIN computadora c ON c.id = r.computadora_id
-       JOIN laboratorio l ON l.id = r.laboratorio_id`,
+       JOIN laboratorio l ON l.id = r.laboratorio_id
+       LEFT JOIN asignatura a ON a.id = r.asignatura_id
+       LEFT JOIN ciclo ci ON ci.id = a.ciclo_id
+       LEFT JOIN carrera ca ON ca.id = ci.carrera_id
+       LEFT JOIN periodo_academico p ON p.id = r.periodo_id`,
     [estudianteId, sesionId, computadoraId]
   );
   return rows[0];

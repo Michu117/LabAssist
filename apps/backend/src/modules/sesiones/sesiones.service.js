@@ -17,7 +17,7 @@ async function enTransaccion(operacion) {
   }
 }
 
-async function abrir(laboratorioId, actor) {
+async function abrir(laboratorioId, actor, contexto = {}) {
   try {
     return await enTransaccion(async (db) => {
       const laboratorio = await repositorio.bloquearLaboratorio(db, laboratorioId);
@@ -28,8 +28,27 @@ async function abrir(laboratorioId, actor) {
         throw new ErrorApi(409, "ACTIVIDAD_ANTERIOR", "El laboratorio tiene reservas programadas vigentes");
       }
       if (!operativa) throw new ErrorApi(409, "SIN_PC_OPERATIVA", "El laboratorio no tiene computadoras operativas");
+
+      const asignaturaId = contexto.asignatura_id ?? null;
+      const periodoId = contexto.periodo_id ?? null;
+      if (asignaturaId && !(await repositorio.buscarAsignatura(db, asignaturaId))) {
+        throw new ErrorApi(404, "ASIGNATURA_NO_ENCONTRADA", "No se encontró la asignatura");
+      }
+      if (periodoId) {
+        const periodo = await repositorio.buscarPeriodoVigente(db, periodoId);
+        if (!periodo) {
+          throw new ErrorApi(404, "PERIODO_NO_ENCONTRADO", "No se encontró el período académico");
+        }
+        if (!periodo.vigente) {
+          throw new ErrorApi(409, "PERIODO_FUERA_DE_RANGO", "La fecha actual no pertenece al período seleccionado");
+        }
+      }
+
       await cambiarHabilitacion(db, laboratorioId, true);
-      const sesion = await repositorio.abrir(db, laboratorioId, actor);
+      const sesion = await repositorio.abrir(db, laboratorioId, actor, {
+        asignaturaId,
+        periodoId,
+      });
       if (!sesion) throw cambioIncompleto();
       return sesion;
     });
