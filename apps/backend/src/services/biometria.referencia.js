@@ -43,6 +43,40 @@ function referenciaPlantilla(bytes, version = VERSION) {
     .digest("hex");
 }
 
+function referenciaBase64(plantilla) {
+  const bytes = Buffer.from(plantilla, "base64");
+  try {
+    if (!bytes.length || bytes.toString("base64") !== plantilla) return null;
+    return referenciaPlantilla(bytes);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+function macCaptura(datos, version = VERSION) {
+  if (!versionValida(version) || !versionValida(datos.referencia_version)) {
+    throw new RangeError("Versión de captura no admitida");
+  }
+  const canonico = JSON.stringify([
+    "captura", version, datos.id, datos.dispositivo_id, Number(datos.slot),
+    String(datos.creada_por), datos.estudiante_id == null ? null : String(datos.estudiante_id),
+    new Date(datos.expira_en).toISOString(), datos.referencia_hmac, Number(datos.referencia_version),
+  ]);
+  return crypto.createHmac("sha256", leerClave(CLAVE_ASOCIACION))
+    .update(`labassist/captura/v${version}\n`).update(canonico).digest("hex");
+}
+
+function capturaValida(datos) {
+  if (!/^[a-f0-9]{64}$/.test(datos?.captura_mac ?? "")) return false;
+  try {
+    const esperado = Buffer.from(macCaptura(datos, Number(datos.captura_mac_version)), "hex");
+    const recibido = Buffer.from(String(datos.captura_mac), "hex");
+    return recibido.length === esperado.length && crypto.timingSafeEqual(recibido, esperado);
+  } catch {
+    return false;
+  }
+}
+
 function serializarAsociacion(datos) {
   return JSON.stringify([
     "asociacion",
@@ -93,6 +127,9 @@ module.exports = {
   VERSION,
   disponibles,
   referenciaPlantilla,
+  referenciaBase64,
+  macCaptura,
+  capturaValida,
   serializarAsociacion,
   firmarAsociacion,
   verificarAsociacion,

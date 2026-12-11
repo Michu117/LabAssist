@@ -140,6 +140,65 @@ paths:
         "503":
           description: Lector o MQTT no disponible
 
+  /biometria/identificacion/{modoId}:
+    get:
+      tags: [Biometría]
+      summary: Consultar una identificación pendiente para el kiosco
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: modoId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+        - name: dispositivo_id
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Identificación pendiente sin metadatos de integridad sensibles; `data` es null cuando no hay estudiante esperando asignación.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Exito"
+
+  /biometria/asignaciones:
+    post:
+      tags: [Biometría]
+      summary: Asignar una PC a una identidad validada por el kiosco
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [modo_id, evento_id, computadora_id]
+              properties:
+                dispositivo_id:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{1,100}$'
+                modo_id:
+                  type: string
+                  pattern: '^[a-f0-9]{64}$'
+                evento_id:
+                  type: string
+                  pattern: '^[A-Za-z0-9_-]{16,64}$'
+                computadora_id:
+                  type: integer
+                  minimum: 1
+      responses:
+        "201":
+          description: Asistencia confirmada y PC asignada atómicamente
+        "409":
+          description: Identificación vencida, referencia inválida o PC no disponible
+
   /biometria/huellas/{usuarioId}/enrolar:
     post:
       tags: [Biometría]

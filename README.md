@@ -199,6 +199,8 @@ Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs
 | POST | `/biometria/capturas` | Activar captura de huella | Técnico Docente |
 | GET | `/biometria/capturas/:id` | Consultar estado de captura | Técnico Docente |
 | POST | `/biometria/identificacion` | Activar el modo de identificación del lector | Técnico Docente |
+| GET | `/biometria/identificacion/:modoId` | Consultar una identidad pendiente para el kiosco | Técnico Docente |
+| POST | `/biometria/asignaciones` | Confirmar asistencia y asignar PC seleccionada en el kiosco | Técnico Docente |
 | POST | `/biometria/huellas/:usuarioId/enrolar` | Iniciar reenrolamiento de un estudiante | Técnico Docente |
 | POST | `/biometria/huellas/:usuarioId/confirmar` | Confirmar el reenrolamiento | Técnico Docente |
 | POST | `/biometria/huellas/:usuarioId/revocar` | Revocar la referencia biométrica | Técnico Docente |
@@ -210,6 +212,12 @@ Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs
 | GET | `/reportes/asistencia` | Consultar reporte de asistencia | Técnico Docente |
 | GET | `/reportes/utilizacion` | Consultar reporte de utilización | Técnico Docente |
 | GET | `/reportes/consultas/:consultaId/pdf` | Descargar PDF de una consulta | Técnico Docente |
+
+La asistencia biométrica se completa en el flujo `/kiosco`: un Técnico Docente
+selecciona un laboratorio activo, el AS608 identifica un estudiante con
+referencia protegida válida y el kiosco permite asignar una computadora
+disponible. La reserva y confirmación de asistencia se guardan transaccionalmente
+antes de responder al lector.
 
 El módulo de reportes se documenta en
 [`docs/requerimientos/HU-06-reportes.md`](docs/requerimientos/HU-06-reportes.md).

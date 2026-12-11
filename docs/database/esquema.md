@@ -47,34 +47,32 @@ La migración `003_mmr02_biometria.sql` agrega:
 - `biometria_captura`, que guarda sesiones temporales activadas por un Técnico Docente y su estado MQTT.
 - `huella_estudiante`, que vincula cada estudiante con su referencia biométrica.
 
-La migración `014_biometria_referencias_sin_plantillas.sql` elimina la
-persistencia recuperable:
+`014_biometria_referencias_sin_plantillas.sql` es una migración histórica
+destructiva de una rama de trabajo: elimina columnas y transforma filas legadas.
+El migrador operativo no la selecciona y el historial se conserva; no volver a
+ejecutarla en una base. La nueva `015_hu07_esquema_aditivo.sql` no altera las
+tablas ni los datos de `003`–`013`. Añade:
 
-- `biometria_captura` pierde `plantilla` y gana `referencia_hmac`,
-  `referencia_version` y `estudiante_id` opcional para reenrolamientos. Las
-  capturas `COMPLETADA` heredadas pasan a `ERROR` con
-  `REFERENCIA_LEGADA_NO_MIGRABLE`, porque no es posible reconstruir una
-  referencia fiable sin la plantilla original.
-- `huella_estudiante` pierde `plantilla` y gana `enrolamiento_id`,
-  `referencia_hmac`, `referencia_version`, `asociacion_mac`,
-  `asociacion_version`, `version` y `estado`
-  (`PENDIENTE`/`ACTIVA`/`REVOCADA`). Las filas heredadas quedan `PENDIENTE` y
-  requieren reenrolamiento.
-- `referencia_hmac` usa `HMAC-SHA-256(K_plantilla, "labassist/plantilla/v1\n" +
-  bytes de la plantilla final)`. `asociacion_mac` usa una clave distinta y una
-  serialización canónica de estudiante, dispositivo, slot, enrolamiento,
-  referencia, versión y estado.
-- La unicidad de asociación activa es parcial: un solo `ACTIVA` por
-  `(dispositivo_id, slot)`. La unicidad de captura pendiente también es parcial
-  por `(dispositivo_id, slot)`; las capturas vencidas o cerradas no bloquean el
-  slot para siempre.
-- La base conserva únicamente metadatos y digests HMAC. La plantilla
-  recuperable vive solo en la memoria del AS608. Un hash no es respaldo: si se
-  pierde la memoria del sensor, se requiere un nuevo enrolamiento de dos
-  capturas.
-- El alcance sobre copias históricas, réplicas y respaldos anteriores no queda
-  resuelto por borrar columnas; su tratamiento debe documentarse y ejecutarse
-  aparte. Esta migración no borra respaldos externos.
+- `biometria_captura_protegida`, con estado, vencimiento, referencia HMAC,
+  MAC de captura y versiones. Al confirmarse el enrolamiento, el registro
+  temporal pasa a `USADA` y purga los valores transitorios.
+- `huella_estudiante_protegida`, con relación al estudiante real, lector, slot,
+  enrolamiento, referencia HMAC, MAC de asociación, versiones y estado.
+- Índices para reservar slot/captura sin colisiones, manteniendo intactas las
+  columnas y restricciones históricas.
+
+`referencia_hmac` usa HMAC-SHA-256 con clave externa a PostgreSQL. La MAC de
+captura y la de asociación usan claves/dominos distintos y serialización
+versionada, incluyendo estudiante, lector, slot, enrolamiento y estado. Las
+referencias protegidas se autentican antes de usarse para asistencia o
+asignación del kiosco. Las filas históricas de `biometria_captura` y
+`huella_estudiante` permanecen sin convertir; no se usan como fallback ni se
+borran automáticamente. Las huellas del sensor requieren reinscripción física
+si se pierde el modelo; el digesto no es un respaldo biométrico.
+
+La selección exacta de `src/database/migrate.js` aplica `001`–`013` y `015`,
+pero no `014`. No afirmar que la migración elimina automáticamente copias,
+réplicas o respaldos históricos.
 
 ## MMR-03: reservas, sesiones y reportes
 

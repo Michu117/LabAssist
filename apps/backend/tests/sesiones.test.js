@@ -106,6 +106,11 @@ const base = "/api/v1";
     expect(await ejecutarMigraciones(pool)).toEqual([
       "008_sesiones_manuales_laboratorio.sql",
       "009_biometria_lectores.sql",
+      "010_lector_sin_laboratorio.sql",
+      "011_mmr03_reportes.sql",
+      "012_mmr03_academico.sql",
+      "013_mmr03_paralelo_codigo_asignatura.sql",
+      "015_hu07_esquema_aditivo.sql",
     ]);
   });
 
