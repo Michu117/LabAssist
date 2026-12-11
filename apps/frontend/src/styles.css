@@ -193,6 +193,25 @@ button:disabled {
   background: #991b1b;
 }
 
+.kiosco-espera {
+  padding: 3rem 1rem;
+  text-align: center;
+  color: var(--color-gris);
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+}
+
+.kiosco-pcs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.75rem;
+}
+
+.kiosco-pcs button {
+  min-height: 4rem;
+  font-size: 1.1rem;
+}
+
 /* Mensajes */
 .error {
   background: var(--color-error-fondo);

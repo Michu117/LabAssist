@@ -98,6 +98,9 @@ async function iniciarSesion({ correo, contrasena }) {
   if (!usuario) {
     throw new ErrorApi(401, "CREDENCIALES", "Credenciales de acceso inválidas");
   }
+  if (usuario.tipo !== "TECNICO_DOCENTE") {
+    throw new ErrorApi(403, "LOGIN_ESTUDIANTE_NO_DISPONIBLE", "El acceso estudiantil se realiza mediante huella");
+  }
 
   // En el token solo viajan el identificador y la expiración.
   const token = jwt.sign({ sub: String(usuario.id) }, config.jwtSecret, {

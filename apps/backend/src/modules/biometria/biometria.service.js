@@ -3,10 +3,10 @@ const { z } = require("zod");
 const ErrorApi = require("../../errores");
 const { obtenerPool } = require("../../database/pool");
 const { enTransaccion } = require("../sesiones/sesiones.service");
-const { confirmarAsistenciaVerificada } = require("../reservas/reservas.asistencia.service");
 const repo = require("./biometria.repository");
 const mqtt = require("../../services/mqtt.service");
 const referencia = require("../../services/biometria.referencia");
+const websocket = require("../../services/websocket.service");
 const config = require("../../config");
 
 const generarId = () => crypto.randomBytes(32).toString("hex");
@@ -66,15 +66,10 @@ async function iniciarCaptura(actor, id = config.mqttDeviceId, estudianteId = nu
       throw new ErrorApi(404, "ESTUDIANTE_NO_ENCONTRADO");
     }
     const { lector, ocupados } = await comprobarLector(db, id);
-    await db.query(
-      "UPDATE biometria_captura SET estado = 'EXPIRADA' WHERE dispositivo_id = $1 AND estado = 'PENDIENTE' AND expira_en <= statement_timestamp()",
-      [id]
-    );
-    const { rowCount } = await db.query(
-      "SELECT 1 FROM biometria_captura WHERE dispositivo_id = $1 AND estado = 'PENDIENTE' AND expira_en > statement_timestamp()",
-      [id]
-    );
-    if (rowCount) throw new ErrorApi(409, "LECTOR_OCUPADO", "Ya hay una captura pendiente para el lector");
+    await repo.vencerCapturas(db, id);
+    if (await repo.capturaPendiente(db, id)) {
+      throw new ErrorApi(409, "LECTOR_OCUPADO", "Ya hay una captura pendiente para el lector");
+    }
     const fila = await repo.crearCaptura(db, generarId(), lector, actor, ocupados, estudianteId);
     if (!fila) throw new ErrorApi(409, "SIN_SLOTS", "No hay slots disponibles para registrar huellas");
     return fila;
@@ -97,11 +92,18 @@ async function consultarCaptura(id, actor) {
   return fila;
 }
 
-async function iniciarIdentificacion(id = config.mqttDeviceId) {
+async function iniciarIdentificacion({ dispositivoId, laboratorioId } = {}) {
+  let id = dispositivoId || config.mqttDeviceId;
   const modo = await enTransaccion(async (db) => {
+    if (laboratorioId) {
+      const lector = await repo.lectorPorLaboratorio(db, laboratorioId);
+      if (!lector) throw noDisponible();
+      id = lector.id;
+    }
     const { lector } = await comprobarLector(db, id);
     const fila = await repo.crearModo(db, generarId(), lector);
     if (!fila) throw new ErrorApi(409, "SESION_CERRADA", "No hay una sesión abierta con plazo vigente para el lector");
+    await repo.limpiarPendientes(db, lector.id);
     return fila;
   });
   try {
@@ -116,7 +118,7 @@ async function iniciarIdentificacion(id = config.mqttDeviceId) {
 }
 
 async function responderIdentificacion(id, evento) {
-  const respuesta = await enTransaccion(async (db) => {
+  const resultado = await enTransaccion(async (db) => {
     const lector = await repo.lector(db, id);
     if (!lector) return null;
     const base = { operacion: "RESULTADO_ASISTENCIA", evento_id: evento.evento_id, modo_id: evento.modo_id };
@@ -124,49 +126,174 @@ async function responderIdentificacion(id, evento) {
     const previa = await repo.obtenerRespuesta(db, id, evento.evento_id);
     if (previa) {
       return previa.modo_id === evento.modo_id && previa.slot === evento.slot
-        ? previa.respuesta : rechazar("EVENTO_EN_CONFLICTO");
+        ? { respuesta: previa.respuesta, repetir: previa.respuesta.resultado !== "PENDIENTE" }
+        : { respuesta: rechazar("EVENTO_EN_CONFLICTO"), repetir: true };
     }
-
-    let salida;
-    try {
-      const reserva = await repo.buscarReserva(db, lector, evento);
-      if (!reserva) throw new ErrorApi(409, "MODO_NO_VIGENTE");
-      if (!reserva.estudiante_id || evento.slot > lector.capacidad) throw new ErrorApi(404, "HUELLA_NO_REGISTRADA");
-      if (reserva.huella_dispositivo !== lector.id || Number(reserva.huella_slot) !== evento.slot) {
-        throw new ErrorApi(404, "HUELLA_NO_REGISTRADA");
-      }
-      if (reserva.huella_estado !== "ACTIVA") throw new ErrorApi(409, "REFERENCIA_REVOCADA");
-      const asociacionValida = referencia.verificarAsociacion({
-        usuario_id: reserva.estudiante_id,
-        dispositivo_id: reserva.huella_dispositivo,
-        slot: reserva.huella_slot,
-        enrolamiento_id: reserva.enrolamiento_id,
-        referencia_hmac: reserva.referencia_hmac,
-        referencia_version: reserva.referencia_version,
-        version: reserva.huella_version,
-        asociacion_mac: reserva.asociacion_mac,
-        asociacion_version: reserva.asociacion_version,
-        estado: reserva.huella_estado,
-      });
-      if (!asociacionValida) throw new ErrorApi(409, "REFERENCIA_INVALIDA");
-      if (!reserva.reserva_id) throw new ErrorApi(404, "RESERVA_NO_ENCONTRADA");
-      const asistencia = await confirmarAsistenciaVerificada({
-        estudianteId: reserva.estudiante_id, sesionId: reserva.sesion_id, reservaId: reserva.reserva_id,
-      }, db);
-      salida = { ...base, resultado: "AUTORIZADA", asistencia_en: asistencia.asistencia_confirmada_en.toISOString() };
-    } catch (error) {
-      if (!(error instanceof ErrorApi) || error.status >= 500) throw error;
-      salida = rechazar(error.codigo);
+    const identidad = await repo.buscarIdentidad(db, lector, evento);
+    if (!identidad || evento.slot > lector.capacidad || !identidad.estudiante_id) {
+      const salida = rechazar(!identidad ? "MODO_NO_VIGENTE" : "HUELLA_NO_REGISTRADA");
+      await repo.guardarRespuesta(db, id, evento, salida);
+      return {
+        respuesta: salida,
+        repetir: true,
+        notificacion: salida.codigo === "HUELLA_NO_REGISTRADA"
+          ? { tipo: "HUELLA_NO_REGISTRADA", modo_id: evento.modo_id, evento_id: evento.evento_id }
+          : null,
+      };
     }
+    const rechazo = (codigo) => {
+      const respuesta = rechazar(codigo);
+      repo.guardarRespuesta(db, id, evento, respuesta);
+      return { respuesta, repetir: true, notificacion: null };
+    };
+    if (identidad.huella_dispositivo !== lector.id || Number(identidad.huella_slot) !== evento.slot) {
+      return rechazo("HUELLA_NO_REGISTRADA");
+    }
+    if (identidad.huella_estado !== "ACTIVA") return rechazo("REFERENCIA_REVOCADA");
+    const datosAsociacion = {
+      usuario_id: identidad.estudiante_id,
+      dispositivo_id: identidad.huella_dispositivo,
+      slot: identidad.huella_slot,
+      enrolamiento_id: identidad.enrolamiento_id,
+      referencia_hmac: identidad.referencia_hmac,
+      referencia_version: identidad.referencia_version,
+      version: identidad.huella_version,
+      asociacion_mac: identidad.asociacion_mac,
+      asociacion_version: identidad.asociacion_version,
+      estado: identidad.huella_estado,
+    };
+    if (!referencia.verificarAsociacion(datosAsociacion)) return rechazo("REFERENCIA_INVALIDA");
+    if (await repo.tieneAsistenciaActiva(db, identidad.estudiante_id, identidad.sesion_id)) {
+      const salida = rechazar("ASISTENCIA_YA_REGISTRADA");
+      await repo.guardarRespuesta(db, id, evento, salida);
+      return {
+        respuesta: salida,
+        repetir: true,
+        notificacion: {
+          tipo: "ASISTENCIA_YA_REGISTRADA",
+          modo_id: evento.modo_id,
+          evento_id: evento.evento_id,
+        },
+      };
+    }
+    const computadoras = await repo.listarComputadorasDisponibles(db, identidad.sesion_id);
+    const salida = {
+      ...base,
+      resultado: "PENDIENTE",
+      estudiante_id: identidad.estudiante_id,
+      sesion_id: identidad.sesion_id,
+      laboratorio_id: identidad.laboratorio_id,
+      estudiante: { nombre: identidad.nombre, apellido: identidad.apellido },
+      computadoras,
+      huella: datosAsociacion,
+    };
     await repo.guardarRespuesta(db, id, evento, salida);
-    return salida;
+    return {
+      respuesta: salida,
+      repetir: false,
+      notificacion: {
+        tipo: "IDENTIFICACION_RECIBIDA",
+        modo_id: evento.modo_id,
+        evento_id: evento.evento_id,
+        estudiante: salida.estudiante,
+        computadoras,
+      },
+    };
   });
-  if (!respuesta) {
+  if (!resultado) {
     console.warn("Asistencia biométrica descartada:", id, "LECTOR_NO_PROVISIONADO_O_INACTIVO");
     return;
   }
-  await mqtt.publicar(id, "respuestas", respuesta);
-  console.info("Respuesta de asistencia publicada:", id, respuesta.resultado, respuesta.codigo ?? "");
+  if (resultado.notificacion) websocket.publicar(resultado.notificacion);
+  if (resultado.repetir) {
+    await mqtt.publicar(id, "respuestas", resultado.respuesta);
+    console.info("Respuesta de asistencia publicada:", id, resultado.respuesta.resultado, resultado.respuesta.codigo ?? "");
+  }
+}
+
+function asociacionPendienteValida(identificacion) {
+  const identidad = identificacion?.respuesta;
+  const huella = identidad?.huella;
+  return Boolean(huella && identidad.estudiante_id && huella.estado === "ACTIVA" &&
+    huella.dispositivo_id === identificacion.lector_id &&
+    Number(huella.slot) === Number(identificacion.slot) &&
+    referencia.verificarAsociacion({
+      usuario_id: identidad.estudiante_id,
+      dispositivo_id: huella.dispositivo_id,
+      slot: huella.slot,
+      enrolamiento_id: huella.enrolamiento_id,
+      referencia_hmac: huella.referencia_hmac,
+      referencia_version: huella.referencia_version,
+      asociacion_mac: huella.asociacion_mac,
+      asociacion_version: huella.asociacion_version,
+      version: huella.version,
+      estado: huella.estado,
+    }));
+}
+
+async function asignarComputadora({ modoId, eventoId, computadoraId, dispositivoId = config.mqttDeviceId }) {
+  const resultado = await enTransaccion(async (db) => {
+    let identificacion = await repo.obtenerIdentificacion(db, dispositivoId, eventoId, true);
+    if (!identificacion) {
+      identificacion = await repo.obtenerPendiente(db, dispositivoId, modoId, true);
+    }
+    if (!identificacion || identificacion.modo_id !== modoId || identificacion.respuesta.resultado !== "PENDIENTE") {
+      console.warn("Asignación biométrica sin pendiente válido", {
+        dispositivoId, modoId, eventoId, encontrada: Boolean(identificacion),
+      });
+      throw new ErrorApi(409, "IDENTIFICACION_NO_DISPONIBLE", "La identificación ya no está disponible");
+    }
+    if (!asociacionPendienteValida(identificacion)) {
+      await repo.actualizarRespuesta(db, identificacion, {
+        ...identificacion.respuesta,
+        resultado: "RECHAZADA",
+        codigo: "REFERENCIA_INVALIDA",
+      });
+      throw new ErrorApi(409, "REFERENCIA_INVALIDA", "La asociación biométrica no superó la verificación de integridad");
+    }
+    const huellaActual = await repo.obtenerHuellaProtegida(db, identificacion.respuesta.estudiante_id, true);
+    if (!huellaActual || huellaActual.estado !== "ACTIVA" ||
+      !referencia.verificarAsociacion(huellaActual) ||
+      huellaActual.dispositivo_id !== identificacion.respuesta.huella.dispositivo_id ||
+      Number(huellaActual.slot) !== Number(identificacion.slot) ||
+      huellaActual.enrolamiento_id !== identificacion.respuesta.huella.enrolamiento_id ||
+      huellaActual.referencia_hmac !== identificacion.respuesta.huella.referencia_hmac ||
+      Number(huellaActual.version) !== Number(identificacion.respuesta.huella.version)) {
+      throw new ErrorApi(409, "REFERENCIA_INVALIDA", "La referencia biométrica cambió desde la identificación");
+    }
+    const asignacion = await repo.asignarComputadora(db, identificacion, computadoraId);
+    if (!asignacion) throw new ErrorApi(409, "PC_NO_DISPONIBLE", "La computadora ya no está disponible");
+    const respuesta = {
+      operacion: "RESULTADO_ASISTENCIA",
+      evento_id: eventoId,
+      modo_id: modoId,
+      resultado: "AUTORIZADA",
+      asistencia_en: asignacion.asistencia_confirmada_en.toISOString(),
+    };
+    await repo.actualizarRespuesta(db, identificacion, respuesta);
+    return { respuesta, estudiante: identificacion.respuesta.estudiante, pc: asignacion };
+  });
+  await mqtt.publicar(dispositivoId, "respuestas", resultado.respuesta);
+  websocket.publicar({
+    tipo: "ASIGNACION_COMPLETADA",
+    modo_id: modoId,
+    evento_id: eventoId,
+    computadora: resultado.pc,
+  });
+  return resultado;
+}
+
+async function consultarIdentificacion({ modoId, dispositivoId = config.mqttDeviceId }) {
+  return enTransaccion(async (db) => {
+    const pendiente = await repo.obtenerPendiente(db, dispositivoId, modoId);
+    if (!pendiente) return null;
+    return {
+      modo_id: pendiente.modo_id,
+      evento_id: pendiente.evento_id,
+      estudiante: pendiente.respuesta.estudiante,
+      computadoras: await repo.listarComputadorasDisponibles(db, pendiente.respuesta.sesion_id),
+    };
+  });
 }
 
 async function procesarEvento(id, datos) {
@@ -230,7 +357,7 @@ function iniciarRecepcionMQTT() {
 }
 
 async function revocar(usuarioId) {
-  const revocada = await repo.revocarHuella(obtenerPool(), usuarioId);
+  const revocada = await enTransaccion((db) => repo.revocarHuella(db, usuarioId));
   if (!revocada) throw new ErrorApi(404, "HUELLA_NO_ENCONTRADA", "No hay una referencia biométrica activa");
   return { usuario_id: usuarioId, estado: "REVOCADA" };
 }
@@ -270,5 +397,5 @@ async function confirmarReenrolamiento(actor, usuarioId, capturaId) {
 
 module.exports = {
   iniciarCaptura, consultarCaptura, iniciarIdentificacion, iniciarRecepcionMQTT,
-  revocar, confirmarReenrolamiento,
+  revocar, confirmarReenrolamiento, consultarIdentificacion, asignarComputadora,
 };
