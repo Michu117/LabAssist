@@ -65,8 +65,10 @@ cd LabAssist
    Las migraciones se aplican de forma explícita al preparar o actualizar el esquema.
    Si el historial ya está al día, puedes iniciar los servicios directamente.
 
-   Para habilitar biometría, configura `BIOMETRIA_CLAVES_JSON` en el `.env` local
-   de la raíz o en el entorno de Compose y aprovisiona el lector según el
+   Para habilitar biometría, configura `BIOMETRIA_CLAVES_JSON` con la clave MQTT
+   de cada lector y las claves separadas `BIOMETRIA_HMAC_PLANTILLA` y
+   `BIOMETRIA_HMAC_ASOCIACION` (64 dígitos hexadecimales cada una) en el `.env`
+   local de la raíz o en el entorno de Compose. Aprovisiona el lector según el
    [contrato MQTT](docs/api/contrato-mqtt-biometria.md).
 
 3. Crea el primer Técnico Docente (solo la primera vez; si ya existe, no se duplica):
@@ -197,6 +199,9 @@ Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs
 | POST | `/biometria/capturas` | Activar captura de huella | Técnico Docente |
 | GET | `/biometria/capturas/:id` | Consultar estado de captura | Técnico Docente |
 | POST | `/biometria/identificacion` | Activar el modo de identificación del lector | Técnico Docente |
+| POST | `/biometria/huellas/:usuarioId/enrolar` | Iniciar reenrolamiento de un estudiante | Técnico Docente |
+| POST | `/biometria/huellas/:usuarioId/confirmar` | Confirmar el reenrolamiento | Técnico Docente |
+| POST | `/biometria/huellas/:usuarioId/revocar` | Revocar la referencia biométrica | Técnico Docente |
 | GET | `/reportes/opciones` | Opciones de filtros y limitaciones de reportes | Técnico Docente |
 | GET | `/reportes/periodos` | Listar períodos académicos | Técnico Docente |
 | POST | `/reportes/periodos` | Registrar período académico | Técnico Docente |
@@ -213,9 +218,17 @@ navegador.
 
 El flujo MMR-02 requiere que un Técnico Docente active primero una captura en
 `POST /biometria/capturas`. El backend publica una orden por MQTT; la ESP32/AS608
-captura la huella, extrae la plantilla real y publica el resultado al backend.
-El formulario solo espera el estado de la captura y luego utiliza su identificador
-interno para crear al estudiante y generar una contraseña temporal.
+realiza la doble captura, genera el modelo en el sensor y publica el resultado con
+la plantilla final solo de forma transitoria. El backend calcula la referencia
+HMAC y la MAC de asociación, descarta la plantilla y guarda únicamente metadatos.
+El formulario espera el estado de la captura y luego usa su identificador interno
+para crear al estudiante y generar una contraseña temporal.
+
+La plantilla recuperable permanece solo en la memoria del AS608; la base no
+almacena imágenes, minucias ni Base64. Para reenrolar o revocar una referencia
+existen `POST /biometria/huellas/:usuarioId/enrolar`,
+`.../confirmar` y `.../revocar`. Si se pierde la memoria del sensor, el hash no
+sirve como respaldo: se requiere un nuevo enrolamiento de dos capturas.
 
 ### Comunicación con la ESP32
 

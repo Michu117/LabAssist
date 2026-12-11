@@ -45,11 +45,36 @@ La migración `003_mmr02_biometria.sql` agrega:
 
 - `cuenta.debe_cambiar_contrasena`, para obligar el cambio de la contraseña temporal.
 - `biometria_captura`, que guarda sesiones temporales activadas por un Técnico Docente y su estado MQTT.
-- `huella_estudiante`, que vincula cada estudiante con su plantilla biométrica.
+- `huella_estudiante`, que vincula cada estudiante con su referencia biométrica.
 
-En el alcance actual la plantilla se almacena en PostgreSQL sin cifrado. El
-backend publica la orden por MQTT y la ESP32/AS608 devuelve la plantilla real
-en Base64. La sesión se marca como `USADA` cuando se registra el estudiante.
+La migración `014_biometria_referencias_sin_plantillas.sql` elimina la
+persistencia recuperable:
+
+- `biometria_captura` pierde `plantilla` y gana `referencia_hmac`,
+  `referencia_version` y `estudiante_id` opcional para reenrolamientos. Las
+  capturas `COMPLETADA` heredadas pasan a `ERROR` con
+  `REFERENCIA_LEGADA_NO_MIGRABLE`, porque no es posible reconstruir una
+  referencia fiable sin la plantilla original.
+- `huella_estudiante` pierde `plantilla` y gana `enrolamiento_id`,
+  `referencia_hmac`, `referencia_version`, `asociacion_mac`,
+  `asociacion_version`, `version` y `estado`
+  (`PENDIENTE`/`ACTIVA`/`REVOCADA`). Las filas heredadas quedan `PENDIENTE` y
+  requieren reenrolamiento.
+- `referencia_hmac` usa `HMAC-SHA-256(K_plantilla, "labassist/plantilla/v1\n" +
+  bytes de la plantilla final)`. `asociacion_mac` usa una clave distinta y una
+  serialización canónica de estudiante, dispositivo, slot, enrolamiento,
+  referencia, versión y estado.
+- La unicidad de asociación activa es parcial: un solo `ACTIVA` por
+  `(dispositivo_id, slot)`. La unicidad de captura pendiente también es parcial
+  por `(dispositivo_id, slot)`; las capturas vencidas o cerradas no bloquean el
+  slot para siempre.
+- La base conserva únicamente metadatos y digests HMAC. La plantilla
+  recuperable vive solo en la memoria del AS608. Un hash no es respaldo: si se
+  pierde la memoria del sensor, se requiere un nuevo enrolamiento de dos
+  capturas.
+- El alcance sobre copias históricas, réplicas y respaldos anteriores no queda
+  resuelto por borrar columnas; su tratamiento debe documentarse y ejecutarse
+  aparte. Esta migración no borra respaldos externos.
 
 ## MMR-03: reservas, sesiones y reportes
 

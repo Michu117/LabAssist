@@ -7,7 +7,11 @@
  *
  * El backend publica una orden ENROLAR. La ESP32 captura dos imagenes,
  * crea el modelo, lo carga desde el slot y ejecuta UPLOAD para leer los
- * bytes reales de la plantilla. La plantilla se envia en Base64 por MQTT.
+ * bytes reales de la plantilla. La plantilla se envia en Base64 por MQTT
+ * como dato transitorio: el backend calcula su HMAC y la descarta. El sketch
+ * no persiste la plantilla ni la imprime en el puerto serie; solo informa el
+ * tamano. La memoria RAM del microcontrolador no puede borrarse de forma
+ * garantizada.
  */
 
 #include <Adafruit_Fingerprint.h>

@@ -47,6 +47,13 @@ async function registrarEstudiante(datos, actor) {
     if (error.codigo === "CAPTURA_INVALIDA") {
       throw new ErrorApi(400, "CAPTURA_INVALIDA", error.message);
     }
+    if (error.codigo === "BIOMETRIA_NO_CONFIGURADA") {
+      throw new ErrorApi(
+        503,
+        "BIOMETRIA_NO_CONFIGURADA",
+        "Faltan las claves HMAC para asociar la referencia biométrica"
+      );
+    }
     // 23505 = unique_violation: cubre la carrera entre la consulta y la
     // inserción.
     if (error.code === "23505") {

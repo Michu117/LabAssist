@@ -6,6 +6,7 @@ const { enTransaccion } = require("../sesiones/sesiones.service");
 const { confirmarAsistenciaVerificada } = require("../reservas/reservas.asistencia.service");
 const repo = require("./biometria.repository");
 const mqtt = require("../../services/mqtt.service");
+const referencia = require("../../services/biometria.referencia");
 const config = require("../../config");
 
 const generarId = () => crypto.randomBytes(32).toString("hex");
@@ -52,15 +53,29 @@ async function comprobarLector(db, id) {
   return { lector, ocupados: actual.slots_ocupados };
 }
 
-async function iniciarCaptura(actor, id = config.mqttDeviceId) {
+async function iniciarCaptura(actor, id = config.mqttDeviceId, estudianteId = null) {
+  if (!referencia.disponibles()) {
+    throw new ErrorApi(
+      503,
+      "BIOMETRIA_NO_CONFIGURADA",
+      "Faltan las claves HMAC de referencia y asociación biométrica"
+    );
+  }
   const solicitud = await enTransaccion(async (db) => {
+    if (estudianteId && !await repo.estudiante(db, estudianteId)) {
+      throw new ErrorApi(404, "ESTUDIANTE_NO_ENCONTRADO");
+    }
     const { lector, ocupados } = await comprobarLector(db, id);
+    await db.query(
+      "UPDATE biometria_captura SET estado = 'EXPIRADA' WHERE dispositivo_id = $1 AND estado = 'PENDIENTE' AND expira_en <= statement_timestamp()",
+      [id]
+    );
     const { rowCount } = await db.query(
       "SELECT 1 FROM biometria_captura WHERE dispositivo_id = $1 AND estado = 'PENDIENTE' AND expira_en > statement_timestamp()",
       [id]
     );
     if (rowCount) throw new ErrorApi(409, "LECTOR_OCUPADO", "Ya hay una captura pendiente para el lector");
-    const fila = await repo.crearCaptura(db, generarId(), lector, actor, ocupados);
+    const fila = await repo.crearCaptura(db, generarId(), lector, actor, ocupados, estudianteId);
     if (!fila) throw new ErrorApi(409, "SIN_SLOTS", "No hay slots disponibles para registrar huellas");
     return fila;
   });
@@ -117,6 +132,23 @@ async function responderIdentificacion(id, evento) {
       const reserva = await repo.buscarReserva(db, lector, evento);
       if (!reserva) throw new ErrorApi(409, "MODO_NO_VIGENTE");
       if (!reserva.estudiante_id || evento.slot > lector.capacidad) throw new ErrorApi(404, "HUELLA_NO_REGISTRADA");
+      if (reserva.huella_dispositivo !== lector.id || Number(reserva.huella_slot) !== evento.slot) {
+        throw new ErrorApi(404, "HUELLA_NO_REGISTRADA");
+      }
+      if (reserva.huella_estado !== "ACTIVA") throw new ErrorApi(409, "REFERENCIA_REVOCADA");
+      const asociacionValida = referencia.verificarAsociacion({
+        usuario_id: reserva.estudiante_id,
+        dispositivo_id: reserva.huella_dispositivo,
+        slot: reserva.huella_slot,
+        enrolamiento_id: reserva.enrolamiento_id,
+        referencia_hmac: reserva.referencia_hmac,
+        referencia_version: reserva.referencia_version,
+        version: reserva.huella_version,
+        asociacion_mac: reserva.asociacion_mac,
+        asociacion_version: reserva.asociacion_version,
+        estado: reserva.huella_estado,
+      });
+      if (!asociacionValida) throw new ErrorApi(409, "REFERENCIA_INVALIDA");
       if (!reserva.reserva_id) throw new ErrorApi(404, "RESERVA_NO_ENCONTRADA");
       const asistencia = await confirmarAsistenciaVerificada({
         estudianteId: reserva.estudiante_id, sesionId: reserva.sesion_id, reservaId: reserva.reserva_id,
@@ -149,10 +181,32 @@ async function procesarEvento(id, datos) {
     const evento = captura.safeParse(datos);
     if (!evento.success) return;
     const { captura_id, slot, codigo } = evento.data;
+    let referenciaHmac = null;
+    let referenciaVersion = null;
+    if (evento.data.resultado === "OK") {
+      try {
+        referenciaHmac = referencia.referenciaPlantilla(
+          Buffer.from(evento.data.plantilla, "base64"),
+          referencia.VERSION
+        );
+        referenciaVersion = referencia.VERSION;
+      } catch {
+        await mqtt.publicar(id, "respuestas", {
+          operacion: "ACUSE_ENROLAR", captura_id, slot, resultado: "RECHAZADO",
+          codigo: "BIOMETRIA_NO_CONFIGURADA",
+        });
+        return;
+      }
+    }
     const aceptado = await enTransaccion(async (db) => {
       if (!await repo.lector(db, id)) return false;
-      await repo.resolverCaptura(db, { ...evento.data, mensaje: mensajes[codigo] });
-      return repo.comprobarResultado(db, evento.data, mensajes[codigo]);
+      await repo.resolverCaptura(db, {
+        ...evento.data,
+        referencia_hmac: referenciaHmac,
+        referencia_version: referenciaVersion,
+        mensaje: mensajes[codigo],
+      });
+      return repo.comprobarResultado(db, evento.data, referenciaHmac, referenciaVersion, mensajes[codigo]);
     });
     await mqtt.publicar(id, "respuestas", {
       operacion: "ACUSE_ENROLAR", captura_id, slot, resultado: aceptado ? "ACEPTADO" : "RECHAZADO",
@@ -175,4 +229,46 @@ function iniciarRecepcionMQTT() {
   return cliente;
 }
 
-module.exports = { iniciarCaptura, consultarCaptura, iniciarIdentificacion, iniciarRecepcionMQTT };
+async function revocar(usuarioId) {
+  const revocada = await repo.revocarHuella(obtenerPool(), usuarioId);
+  if (!revocada) throw new ErrorApi(404, "HUELLA_NO_ENCONTRADA", "No hay una referencia biométrica activa");
+  return { usuario_id: usuarioId, estado: "REVOCADA" };
+}
+
+async function confirmarReenrolamiento(actor, usuarioId, capturaId) {
+  if (!referencia.disponibles()) {
+    throw new ErrorApi(503, "BIOMETRIA_NO_CONFIGURADA", "Faltan las claves HMAC biométricas");
+  }
+  return enTransaccion(async (db) => {
+    if (!await repo.estudiante(db, usuarioId)) throw new ErrorApi(404, "ESTUDIANTE_NO_ENCONTRADO");
+    const actual = await repo.huellaBloqueada(db, usuarioId);
+    const captura = await repo.consumirCaptura(db, { capturaId, actor, estudianteId: usuarioId });
+    if (!captura) throw new ErrorApi(400, "CAPTURA_INVALIDA", "La captura biométrica no es válida o expiró");
+    const version = (actual?.version ?? 0) + 1;
+    const datos = {
+      usuario_id: usuarioId,
+      dispositivo_id: captura.dispositivo_id,
+      slot: captura.slot,
+      enrolamiento_id: capturaId,
+      referencia_hmac: captura.referencia_hmac,
+      referencia_version: captura.referencia_version,
+      version,
+      estado: "ACTIVA",
+    };
+    const { asociacion_mac, asociacion_version } = referencia.firmarAsociacion(datos);
+    await repo.guardarHuella(db, { ...datos, asociacion_mac, asociacion_version });
+    return {
+      usuario_id: usuarioId,
+      dispositivo_id: datos.dispositivo_id,
+      slot: datos.slot,
+      enrolamiento_id: datos.enrolamiento_id,
+      version,
+      estado: "ACTIVA",
+    };
+  });
+}
+
+module.exports = {
+  iniciarCaptura, consultarCaptura, iniciarIdentificacion, iniciarRecepcionMQTT,
+  revocar, confirmarReenrolamiento,
+};

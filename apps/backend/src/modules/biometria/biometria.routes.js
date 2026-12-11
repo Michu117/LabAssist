@@ -5,7 +5,9 @@ const { validar } = require("../../middlewares/validar");
 const controlador = require("./biometria.controller");
 const {
   esquemaIdCaptura,
+  esquemaUsuarioId,
   esquemaIniciarCaptura,
+  esquemaConfirmar,
 } = require("./biometria.schemas");
 
 const router = Router();
@@ -36,6 +38,32 @@ router.post(
   soloTecnicoDocente,
   validar(esquemaIniciarCaptura),
   controlador.identificar
+);
+
+router.post(
+  "/huellas/:usuarioId/revocar",
+  autenticar,
+  soloTecnicoDocente,
+  validar(esquemaUsuarioId, "params"),
+  controlador.revocar
+);
+
+router.post(
+  "/huellas/:usuarioId/enrolar",
+  autenticar,
+  soloTecnicoDocente,
+  validar(esquemaUsuarioId, "params"),
+  validar(esquemaIniciarCaptura),
+  controlador.reenrolar
+);
+
+router.post(
+  "/huellas/:usuarioId/confirmar",
+  autenticar,
+  soloTecnicoDocente,
+  validar(esquemaUsuarioId, "params"),
+  validar(esquemaConfirmar),
+  controlador.confirmar
 );
 
 module.exports = router;
