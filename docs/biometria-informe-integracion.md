@@ -72,3 +72,26 @@ No hay script de lint en `apps/backend/package.json` ni en
 - No se inventariaron copias históricas, réplicas ni respaldos externos
   (BIO-28). Borrar columnas no elimina esas copias.
 - La migración 014 se validó en bases de prueba; no se aplicó a producción.
+
+## Addendum de integración con kiosco de reserva — 10 de diciembre de 2026
+
+- El merge local `3ec4123` integra el commit de HU-11 `9c4f1f6` desde
+  `feature/reserva_pc` con el hashing de `feature/hashing`. La asociación HMAC
+  se vuelve a comprobar al identificar y justo antes de asignar la PC en el
+  kiosco. La asignación crea la reserva y asistencia en una transacción y el
+  backend envía el acuse autorizado al lector después del commit.
+- La migración histórica 014 permanece archivada y excluida del conjunto
+  ejecutable. La nueva 015 añade tablas protegidas sin borrar/converter filas
+  legadas. PostgreSQL/MQTT aislados verificaron migración, MAC alterada y
+  revocada, modo vencido, flujo kiosco/asignación y duplicados. Los grupos
+  dirigidos de HU-04, HU-05, HU-06, sesiones, migraciones y biometría pasaron;
+  el build del frontend pasó. La suite sin variables de bases ejecutó 26
+  pruebas unitarias y omitió 97 de integración que requieren sus entornos.
+- El firmware actual de la rama de reserva se compiló contra Arduino-ESP32
+  3.3.8 y falla cerrado sin configuración local; no se cargó sobre el ESP32
+  durante esta integración. La prueba física anterior pertenece al firmware
+  USB fixture de HU-07, no demuestra interoperabilidad del firmware MQTT/TLS
+  integrado ni purga del buffer interno AS608. No se declara validación física
+  del kiosco ni cumplimiento ISO/IEC 24745.
+- El scan `npm audit --omit=dev` no reportó vulnerabilidades de producción.
+  No se hizo push, merge a `develop` ni despliegue.
