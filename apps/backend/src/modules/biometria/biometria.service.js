@@ -18,6 +18,8 @@ const dispositivo_id = z.string();
 const estado = z.strictObject({
   operacion: z.literal("ESTADO"), dispositivo_id,
   emitido_en: z.number().int(), listo: z.boolean(), slots_ocupados: z.array(slotValido).max(65535),
+  captura_id: idHex.optional(),
+  fase_captura: z.enum(["PRIMERA_HUELLA", "RETIRAR_DEDO", "SEGUNDA_HUELLA"]).optional(),
 });
 const captura = z.strictObject({
   operacion: z.literal("RESULTADO_ENROLAR"), dispositivo_id,
@@ -89,7 +91,15 @@ async function iniciarCaptura(actor, id = config.mqttDeviceId, estudianteId = nu
 async function consultarCaptura(id, actor) {
   const fila = await repo.obtenerEstado(obtenerPool(), id, actor);
   if (!fila) throw new ErrorApi(404, "NO_ENCONTRADO", "Captura biométrica no encontrada");
-  return fila;
+  const actual = presencia.get(fila.dispositivo_id);
+  if (fila.estado !== "PENDIENTE" || actual?.captura_id !== id || !actual.fase_captura ||
+      Date.now() - Math.min(actual.emitido_en, actual.recibido_en) > 15000) return fila;
+  const instrucciones = {
+    PRIMERA_HUELLA: "Coloca el primer dedo en el lector y mantenlo hasta que confirme la captura.",
+    RETIRAR_DEDO: "Primera toma registrada. Retira el dedo completamente para continuar.",
+    SEGUNDA_HUELLA: "Ahora coloca el mismo dedo nuevamente para completar la captura.",
+  };
+  return { ...fila, fase_captura: actual.fase_captura, instruccion: instrucciones[actual.fase_captura] };
 }
 
 async function iniciarIdentificacion({ dispositivoId, laboratorioId } = {}) {
@@ -312,10 +322,14 @@ async function procesarEvento(id, datos) {
     let referenciaVersion = null;
     if (evento.data.resultado === "OK") {
       try {
-        referenciaHmac = referencia.referenciaPlantilla(
-          Buffer.from(evento.data.plantilla, "base64"),
-          referencia.VERSION
-        );
+        referenciaHmac = referencia.referenciaBase64(evento.data.plantilla);
+        if (!referenciaHmac) {
+          await mqtt.publicar(id, "respuestas", {
+            operacion: "ACUSE_ENROLAR", captura_id, slot, resultado: "RECHAZADO",
+            codigo: "FORMATO_INVALIDO",
+          });
+          return;
+        }
         referenciaVersion = referencia.VERSION;
       } catch {
         await mqtt.publicar(id, "respuestas", {

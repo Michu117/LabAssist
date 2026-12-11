@@ -690,6 +690,12 @@ void publicarEstado(bool listo) {
   evento["operacion"] = "ESTADO";
   evento["emitido_en"] = ahora();
   evento["listo"] = listo;
+  if (modo == Modo::ENROLLING && captura.id.length()) {
+    evento["captura_id"] = captura.id;
+    if (fase == Fase::PRIMERA) evento["fase_captura"] = "PRIMERA_HUELLA";
+    else if (fase == Fase::RETIRAR) evento["fase_captura"] = "RETIRAR_DEDO";
+    else if (fase == Fase::SEGUNDA) evento["fase_captura"] = "SEGUNDA_HUELLA";
+  }
   JsonArray usados = evento["slots_ocupados"].to<JsonArray>();
   if (indiceValido) {
     for (uint16_t slot = 1; slot <= capacidad; ++slot) if (ocupadoEn(indice, slot)) usados.add(slot);

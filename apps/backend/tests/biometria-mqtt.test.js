@@ -71,8 +71,9 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     throw new Error("MQTT no entregó " + operacion);
   }
 
-  const presente = (id = lector) => emitir("ESTADO", {
+  const presente = (id = lector, extra = {}) => emitir("ESTADO", {
     emitido_en: Date.now(), listo: true, slots_ocupados: [1],
+    ...extra,
   }, id);
 
   async function crearTecnico(numero) {
@@ -142,9 +143,20 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     captura = solicitudes.find((r) => r.status === 201).body.data;
     expect(captura.slot).toBe(2);
     expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: captura.captura_id, slot: 2, dispositivo_id: lector });
+    const ruta = "/biometria/capturas/" + captura.captura_id;
+    for (const [fase, instruccion] of [
+      ["PRIMERA_HUELLA", "Coloca el primer dedo"],
+      ["RETIRAR_DEDO", "Retira el dedo completamente"],
+      ["SEGUNDA_HUELLA", "coloca el mismo dedo nuevamente"],
+    ]) {
+      await presente(lector, { captura_id: captura.captura_id, fase_captura: fase });
+      await esperar(40);
+      const consulta = await get(ruta);
+      expect(consulta.body.data.captura.fase_captura).toBe(fase);
+      expect(consulta.body.data.captura.instruccion).toContain(instruccion);
+    }
 
     const resultado = { captura_id: captura.captura_id, slot: 2, resultado: "OK", plantilla: "AQIDBA==" };
-    const ruta = "/biometria/capturas/" + captura.captura_id;
     await emitir("RESULTADO_ENROLAR", resultado, lector, claves[lectorAjeno]);
     await esperar(100);
     expect((await get(ruta)).body.data.captura.estado).toBe("PENDIENTE");

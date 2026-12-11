@@ -227,6 +227,16 @@ button:disabled {
   padding-left: 1.1rem;
 }
 
+.estado-captura {
+  background: #eff6ff;
+  color: #1e3a8a;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  margin: 1rem 0;
+  font-weight: 600;
+}
+
 .exito {
   background: var(--color-exito-fondo);
   color: var(--color-exito);

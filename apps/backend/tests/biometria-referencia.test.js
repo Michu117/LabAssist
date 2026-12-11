@@ -22,6 +22,31 @@ const huella = {
 };
 
 describe("Referencia biométrica sin plantillas", () => {
+  it("limpia el buffer Base64 decodificado en éxito, formato inválido y fallo HMAC", () => {
+    for (const [valor, debeFallar, esperado] of [
+      ["AQIDBA==", false, /^[a-f0-9]{64}$/],
+      ["AQIDB!", false, null],
+      ["AQIDBA==", true, null],
+    ]) {
+      const bytes = Buffer.from(valor, "base64");
+      const desde = jest.spyOn(Buffer, "from").mockImplementationOnce(() => bytes);
+      try {
+        if (debeFallar) {
+          delete process.env.BIOMETRIA_HMAC_PLANTILLA;
+          expect(() => referencia.referenciaBase64(valor)).toThrow();
+        } else {
+          const resultado = referencia.referenciaBase64(valor);
+          if (esperado) expect(resultado).toMatch(esperado);
+          else expect(resultado).toBeNull();
+        }
+        expect([...bytes]).toEqual(Array(bytes.length).fill(0));
+      } finally {
+        process.env.BIOMETRIA_HMAC_PLANTILLA = CLAVE_PLANTILLA;
+        desde.mockRestore();
+      }
+    }
+  });
+
   it("calcula un HMAC-SHA-256 de propósito separado sobre los bytes exactos", () => {
     const bytes = Buffer.from([1, 2, 3, 4]);
     const esperado = crypto.createHmac("sha256", Buffer.from(CLAVE_PLANTILLA, "hex"))
