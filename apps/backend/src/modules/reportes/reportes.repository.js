@@ -22,10 +22,6 @@ async function listarOpciones(db) {
       `SELECT nombre
          FROM (
            SELECT nombre FROM carrera
-           UNION
-           SELECT DISTINCT btrim(carrera) AS nombre
-             FROM estudiante
-            WHERE carrera IS NOT NULL AND btrim(carrera) <> ''
          ) opciones
         ORDER BY nombre`
     ),
@@ -36,11 +32,6 @@ async function listarOpciones(db) {
                   ci.nombre AS ciclo, ci.paralelo, 0 AS prioridad
              FROM ciclo ci
              JOIN carrera ca ON ca.id = ci.carrera_id
-           UNION ALL
-           SELECT NULL::bigint, NULL::bigint, btrim(e.carrera), btrim(e.ciclo),
-                  NULL::varchar, 1
-             FROM estudiante e
-            WHERE e.ciclo IS NOT NULL AND btrim(e.ciclo) <> ''
          ) opciones
         ORDER BY carrera, ciclo, paralelo, prioridad, id`
     ),
@@ -181,8 +172,8 @@ async function listarAsistencia(db, filtros) {
             u.nombre AS estudiante_nombre,
             u.apellido AS estudiante_apellido,
             u.cedula,
-            COALESCE(ca.nombre, e.carrera) AS carrera,
-            COALESCE(ci.nombre, e.ciclo) AS ciclo,
+             ca.nombre AS carrera,
+             ci.nombre AS ciclo,
             ci.paralelo,
             a.id AS asignatura_id,
             a.codigo AS asignatura_codigo,
@@ -190,18 +181,19 @@ async function listarAsistencia(db, filtros) {
             COALESCE(r.periodo_id, s.periodo_id) AS periodo_id,
             p.nombre AS periodo,
             c.id AS computadora_id,
-            c.codigo_pc,
-            r.asistencia_confirmada_en,
-            r.ocupacion_finalizada_en,
+             c.codigo AS codigo_pc,
+             ra.fecha_entrada AS asistencia_confirmada_en,
+             ra.fecha_salida AS ocupacion_finalizada_en,
             r.expirada_en,
-            r.cancelada_por_cierre_en,
+             NULL AS cancelada_por_cierre_en,
             r.vence_en
        FROM reserva r
        JOIN sesion_practica s ON s.id = r.sesion_id
        JOIN laboratorio l ON l.id = r.laboratorio_id
-       JOIN usuario u ON u.id = r.estudiante_id
-       JOIN estudiante e ON e.usuario_id = r.estudiante_id
-       JOIN computadora c ON c.id = r.computadora_id
+       JOIN persona u ON u.id = r.estudiante_id
+       JOIN estudiante e ON e.persona_id = r.estudiante_id
+        JOIN computadora c ON c.id = r.computadora_id
+        LEFT JOIN registro_asistencia ra ON ra.reserva_id = r.id
        LEFT JOIN asignatura a ON a.id = COALESCE(r.asignatura_id, s.asignatura_id)
        LEFT JOIN ciclo ci ON ci.id = COALESCE(a.ciclo_id, e.ciclo_id)
        LEFT JOIN carrera ca ON ca.id = ci.carrera_id
@@ -209,8 +201,8 @@ async function listarAsistencia(db, filtros) {
       WHERE ($1::date IS NULL OR (timezone($9, s.inicio))::date >= $1::date)
         AND ($2::date IS NULL OR (timezone($9, s.inicio))::date <= $2::date)
         AND ($3::bigint IS NULL OR l.id = $3)
-        AND ($4::text IS NULL OR COALESCE(ca.nombre, e.carrera) = $4)
-        AND ($5::text IS NULL OR COALESCE(ci.nombre, e.ciclo) = $5)
+         AND ($4::text IS NULL OR ca.nombre = $4)
+         AND ($5::text IS NULL OR ci.nombre = $5)
         AND ($6::bigint IS NULL OR a.id = $6)
         AND ($7::bigint IS NULL OR COALESCE(r.periodo_id, s.periodo_id) IS NULL
              OR COALESCE(r.periodo_id, s.periodo_id) = $7)
@@ -235,8 +227,8 @@ async function listarUtilizacion(db, filtros) {
             u.nombre AS estudiante_nombre,
             u.apellido AS estudiante_apellido,
             u.cedula,
-            COALESCE(ca.nombre, e.carrera) AS carrera,
-            COALESCE(ci.nombre, e.ciclo) AS ciclo,
+             ca.nombre AS carrera,
+             ci.nombre AS ciclo,
             ci.paralelo,
             a.id AS asignatura_id,
             a.codigo AS asignatura_codigo,
@@ -244,30 +236,31 @@ async function listarUtilizacion(db, filtros) {
             COALESCE(r.periodo_id, s.periodo_id) AS periodo_id,
             p.nombre AS periodo,
             c.id AS computadora_id,
-            c.codigo_pc,
-            r.asistencia_confirmada_en,
-            r.ocupacion_finalizada_en
+             c.codigo AS codigo_pc,
+             ra.fecha_entrada AS asistencia_confirmada_en,
+             ra.fecha_salida AS ocupacion_finalizada_en
        FROM reserva r
        JOIN sesion_practica s ON s.id = r.sesion_id
        JOIN laboratorio l ON l.id = r.laboratorio_id
-       JOIN usuario u ON u.id = r.estudiante_id
-       JOIN estudiante e ON e.usuario_id = r.estudiante_id
-       JOIN computadora c ON c.id = r.computadora_id
+       JOIN persona u ON u.id = r.estudiante_id
+       JOIN estudiante e ON e.persona_id = r.estudiante_id
+        JOIN computadora c ON c.id = r.computadora_id
+        JOIN registro_asistencia ra ON ra.reserva_id = r.id
        LEFT JOIN asignatura a ON a.id = COALESCE(r.asignatura_id, s.asignatura_id)
        LEFT JOIN ciclo ci ON ci.id = COALESCE(a.ciclo_id, e.ciclo_id)
        LEFT JOIN carrera ca ON ca.id = ci.carrera_id
        LEFT JOIN periodo_academico p ON p.id = COALESCE(r.periodo_id, s.periodo_id)
-      WHERE r.asistencia_confirmada_en IS NOT NULL
+       WHERE ra.fecha_entrada IS NOT NULL
         AND ($1::date IS NULL OR (timezone($9, s.inicio))::date >= $1::date)
         AND ($2::date IS NULL OR (timezone($9, s.inicio))::date <= $2::date)
         AND ($3::bigint IS NULL OR l.id = $3)
-        AND ($4::text IS NULL OR COALESCE(ca.nombre, e.carrera) = $4)
-        AND ($5::text IS NULL OR COALESCE(ci.nombre, e.ciclo) = $5)
+         AND ($4::text IS NULL OR ca.nombre = $4)
+         AND ($5::text IS NULL OR ci.nombre = $5)
         AND ($6::bigint IS NULL OR a.id = $6)
         AND ($7::bigint IS NULL OR COALESCE(r.periodo_id, s.periodo_id) IS NULL
              OR COALESCE(r.periodo_id, s.periodo_id) = $7)
         AND ($8::text IS NULL OR ci.paralelo = $8)
-      ORDER BY c.id, r.asistencia_confirmada_en, r.id`,
+       ORDER BY c.id, ra.fecha_entrada, r.id`,
     [...aFiltros(filtros), ZONA]
   );
   return rows;

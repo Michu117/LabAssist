@@ -14,9 +14,9 @@ async function consultarComputadoras(db, laboratorioId) {
     `SELECT l.id, l.codigo, l.nombre,
             count(c.id)::int AS cantidad_computadoras,
             COALESCE(jsonb_agg(
-              jsonb_build_object('id', c.id, 'codigo_pc', c.codigo_pc, 'estado_fisico', c.estado_fisico)
-              ORDER BY substring(c.codigo_pc FROM '^PC-([0-9]+)$')::numeric NULLS LAST,
-                       c.codigo_pc, c.id
+               jsonb_build_object('id', c.id, 'codigo_pc', c.codigo, 'estado_fisico', c.estado_fisico)
+               ORDER BY substring(c.codigo FROM '^PC-([0-9]+)$')::numeric NULLS LAST,
+                        c.codigo, c.id
             ) FILTER (WHERE c.id IS NOT NULL), '[]') AS computadoras
        FROM laboratorio l
        LEFT JOIN computadora c ON c.laboratorio_id = l.id
@@ -37,7 +37,7 @@ async function insertarLaboratorio(db, codigo, nombre) {
 
 async function generarComputadoras(db, laboratorioId, cantidad) {
   const { rowCount } = await db.query(
-    `INSERT INTO computadora (laboratorio_id, codigo_pc, estado_fisico)
+      `INSERT INTO computadora (laboratorio_id, codigo, estado_fisico)
      SELECT $1, 'PC-' || lpad(numero::text, greatest(2, length(numero::text)), '0'), 'NORMAL'
        FROM generate_series(1, $2::integer) AS serie(numero)
       ORDER BY numero`,
@@ -50,7 +50,7 @@ async function listarLectores(db) {
   const { rows } = await db.query(
     `SELECT b.id, b.capacidad, b.habilitado, b.laboratorio_id,
             l.codigo AS laboratorio_codigo, l.nombre AS laboratorio_nombre
-       FROM biometria_lector b
+        FROM dispositivo b
        LEFT JOIN laboratorio l ON l.id = b.laboratorio_id
       ORDER BY b.id`
   );
@@ -59,8 +59,8 @@ async function listarLectores(db) {
 
 async function insertarLector(db, id, capacidad, laboratorioId) {
   const { rows } = await db.query(
-    `INSERT INTO biometria_lector (id, capacidad, laboratorio_id)
-     VALUES ($1, $2, $3)
+    `INSERT INTO dispositivo (id, nombre, capacidad, laboratorio_id)
+      VALUES ($1, $1, $2, $3)
      RETURNING id, capacidad, habilitado, laboratorio_id`,
     [id, capacidad, laboratorioId ?? null]
   );
@@ -69,7 +69,7 @@ async function insertarLector(db, id, capacidad, laboratorioId) {
 
 async function asignarLector(db, id, laboratorioId) {
   const { rows } = await db.query(
-    `UPDATE biometria_lector SET laboratorio_id = $2
+      `UPDATE dispositivo SET laboratorio_id = $2
       WHERE id = $1
       RETURNING id, capacidad, habilitado, laboratorio_id`,
     [id, laboratorioId ?? null]

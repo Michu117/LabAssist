@@ -11,7 +11,7 @@ beforeEach(() => {
 const referencia = require("../src/services/biometria.referencia");
 
 const huella = {
-  usuario_id: 7,
+  persona_id: 7,
   dispositivo_id: "lector-prueba",
   slot: 3,
   enrolamiento_id: "a".repeat(64),
@@ -80,7 +80,7 @@ describe("Referencia biométrica sin plantillas", () => {
     const { asociacion_mac, asociacion_version } = referencia.firmarAsociacion(huella);
     const original = { ...huella, asociacion_mac, asociacion_version };
     const mutaciones = {
-      usuario_id: 8,
+      persona_id: 8,
       dispositivo_id: "otro-lector",
       slot: 4,
       enrolamiento_id: "c".repeat(64),

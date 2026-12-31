@@ -26,13 +26,13 @@
 #include "labassist_secrets.h"
 #endif
 #ifndef LAB_WIFI_SSID
-#define LAB_WIFI_SSID ""
+#define LAB_WIFI_SSID "Internet_UNL"
 #endif
 #ifndef LAB_WIFI_PASSWORD
-#define LAB_WIFI_PASSWORD ""
+#define LAB_WIFI_PASSWORD "UNL1859WiFi"
 #endif
 #ifndef LAB_MQTT_URI
-#define LAB_MQTT_URI ""
+#define LAB_MQTT_URI "mqtt://10.20.136.107:1883"
 #endif
 #ifndef LAB_HMAC_HEX
 #define LAB_HMAC_HEX ""

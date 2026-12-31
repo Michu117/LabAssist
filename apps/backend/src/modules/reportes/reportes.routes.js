@@ -2,7 +2,6 @@ const { Router } = require("express");
 
 const {
   autenticar,
-  sinCambioObligatorio,
   soloTecnicoDocente,
 } = require("../../middlewares/autenticar");
 const { validar } = require("../../middlewares/validar");
@@ -22,7 +21,7 @@ router.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
-router.use(autenticar, sinCambioObligatorio, soloTecnicoDocente);
+router.use(autenticar, soloTecnicoDocente);
 
 router.get("/opciones", controlador.opciones);
 router.get("/periodos", controlador.listarPeriodos);

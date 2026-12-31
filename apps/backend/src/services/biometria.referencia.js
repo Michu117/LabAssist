@@ -80,7 +80,7 @@ function capturaValida(datos) {
 function serializarAsociacion(datos) {
   return JSON.stringify([
     "asociacion",
-    String(datos.usuario_id),
+    String(datos.persona_id),
     datos.dispositivo_id,
     Number(datos.slot),
     datos.enrolamiento_id,

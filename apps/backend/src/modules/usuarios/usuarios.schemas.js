@@ -95,7 +95,7 @@ const esquemaListarUsuarios = z
       .min(1, "El límite debe estar entre 1 y 100")
       .max(100, "El límite debe estar entre 1 y 100")
       .default(20),
-    tipo: z.enum(["ESTUDIANTE", "TECNICO_DOCENTE"]).optional(),
+    tipo: z.enum(["ESTUDIANTE", "DOCENTE", "TECNICO_DOCENTE"]).optional(),
     busqueda: z.string().trim().max(150, "La búsqueda no puede superar 150 caracteres").optional(),
   })
   .strict();

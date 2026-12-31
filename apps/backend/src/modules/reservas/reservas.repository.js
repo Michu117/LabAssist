@@ -5,11 +5,11 @@ const PERIODO_VIGENTE = `(s.periodo_id IS NULL OR EXISTS (
    WHERE p.id = s.periodo_id
      AND timezone('America/Guayaquil', statement_timestamp())::date BETWEEN p.fecha_inicio AND p.fecha_fin
 ))`;
-const SIN_CIERRE = "r.expirada_en IS NULL AND r.cancelada_por_cierre_en IS NULL AND r.ocupacion_finalizada_en IS NULL";
+const SIN_CIERRE = "r.expirada_en IS NULL";
 const VIGENTE = `${SIN_CIERRE} AND (
-  r.asistencia_confirmada_en IS NOT NULL OR r.vence_en > statement_timestamp()
+  EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id) OR r.vence_en > statement_timestamp()
 )`;
-const ESTADO_PC = `CASE WHEN r.asistencia_confirmada_en IS NOT NULL THEN 'Ocupada'
+const ESTADO_PC = `CASE WHEN EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id) THEN 'Ocupada'
                         WHEN c.estado_fisico = 'DAÑADA' THEN 'Inactiva'
                         WHEN r.id IS NOT NULL THEN 'Reservada'
                         ELSE 'Disponible' END`;
@@ -67,13 +67,13 @@ async function buscarSesion(db, sesionId, bloquear = false) {
 
 async function listarComputadoras(db, sesionId) {
   const { rows } = await db.query(
-    `SELECT c.id, c.codigo_pc, ${ESTADO_PC} AS estado
+    `SELECT c.id, c.codigo AS codigo_pc, ${ESTADO_PC} AS estado
        FROM sesion_practica s
        JOIN laboratorio l ON l.id = s.laboratorio_id
        JOIN computadora c ON c.laboratorio_id = s.laboratorio_id
        LEFT JOIN reserva r ON r.computadora_id = c.id AND ${VIGENTE}
       WHERE s.id = $1 AND ${SESION_ABIERTA}
-      ORDER BY substring(c.codigo_pc FROM '^PC-([0-9]+)$')::numeric NULLS LAST, c.codigo_pc, c.id`,
+      ORDER BY substring(c.codigo FROM '^PC-([0-9]+)$')::numeric NULLS LAST, c.codigo, c.id`,
     [sesionId]
   );
   return rows;
@@ -81,12 +81,12 @@ async function listarComputadoras(db, sesionId) {
 
 async function buscarActiva(db, estudianteId, soloManual = true) {
   const { rows } = await db.query(
-    `SELECT r.id, r.sesion_id, r.computadora_id, c.codigo_pc, l.nombre AS laboratorio,
+    `SELECT r.id, r.sesion_id, r.computadora_id, c.codigo AS codigo_pc, l.nombre AS laboratorio,
             s.inicio, r.creada_en, r.vence_en,
             a.codigo AS asignatura_codigo, a.nombre AS asignatura,
             ci.nombre AS ciclo, ci.paralelo, ca.nombre AS carrera,
             p.nombre AS periodo,
-            CASE WHEN r.asistencia_confirmada_en IS NULL THEN 'Reservada'
+            CASE WHEN NOT EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id) THEN 'Reservada'
                  ELSE 'Ocupada' END AS estado_pc
        FROM reserva r
        JOIN sesion_practica s ON s.id = r.sesion_id
@@ -105,7 +105,7 @@ async function buscarActiva(db, estudianteId, soloManual = true) {
 
 async function bloquearCuenta(db, estudianteId) {
   const { rowCount } = await db.query(
-    "SELECT usuario_id FROM cuenta WHERE usuario_id = $1 FOR UPDATE",
+    "SELECT persona_id FROM cuenta WHERE persona_id = $1 FOR UPDATE",
     [estudianteId]
   );
   return rowCount > 0;
@@ -124,7 +124,7 @@ async function expirar(db, estudianteId, computadoraId) {
   const { rowCount } = await db.query(
     `WITH vencidas AS (
        SELECT id FROM reserva
-        WHERE expirada_en IS NULL AND cancelada_por_cierre_en IS NULL AND asistencia_confirmada_en IS NULL
+        WHERE expirada_en IS NULL AND NOT EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = reserva.id)
           AND vence_en <= statement_timestamp()
           ${estudianteId === undefined ? "" : "AND (estudiante_id = $1 OR computadora_id = $2)"}
         ORDER BY id
@@ -151,7 +151,7 @@ async function insertar(db, estudianteId, sesionId, computadoraId) {
        RETURNING id, sesion_id, computadora_id, laboratorio_id, creada_en, vence_en,
                  asignatura_id, periodo_id
      )
-     SELECT r.id, r.sesion_id, r.computadora_id, c.codigo_pc, l.nombre AS laboratorio,
+      SELECT r.id, r.sesion_id, r.computadora_id, c.codigo AS codigo_pc, l.nombre AS laboratorio,
             s.inicio, r.creada_en, r.vence_en, 'Reservada' AS estado_pc,
             a.codigo AS asignatura_codigo, a.nombre AS asignatura,
             ci.nombre AS ciclo, ci.paralelo, ca.nombre AS carrera,

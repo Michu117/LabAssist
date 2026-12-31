@@ -72,7 +72,8 @@ async function bloquearSesion(db, laboratorioId, sesionId) {
 async function tieneOcupaciones(db, sesionId) {
   const { rows: [resultado] } = await db.query(
     `SELECT EXISTS (SELECT 1 FROM reserva r WHERE r.sesion_id = $1
-                     AND r.asistencia_confirmada_en IS NOT NULL AND ${VIGENTE}) AS ocupada`,
+                     AND EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id)
+                     AND ${VIGENTE}) AS ocupada`,
     [sesionId]
   );
   return resultado.ocupada;
@@ -82,19 +83,17 @@ async function finalizar(db, sesionId, actor) {
   const { rows: [sesion] } = await db.query(
     `WITH cerrada AS (
        UPDATE sesion_practica
-          SET estado = 'FINALIZADA', fin = greatest(clock_timestamp(), inicio + interval '1 microsecond'),
-              finalizada_por_id = $2, finalizada_por_nombre = $3
+           SET estado = 'CERRADA', fin = greatest(clock_timestamp(), inicio + interval '1 microsecond')
         WHERE id = $1 AND estado = 'ABIERTA' RETURNING *
      ), liberadas AS (
        UPDATE reserva r
-          SET expirada_en = CASE WHEN r.asistencia_confirmada_en IS NULL AND r.vence_en <= s.fin THEN s.fin END,
-              cancelada_por_cierre_en = CASE WHEN r.asistencia_confirmada_en IS NULL AND r.vence_en > s.fin THEN s.fin END,
-              ocupacion_finalizada_en = CASE WHEN r.asistencia_confirmada_en IS NOT NULL THEN s.fin END
+           SET expirada_en = CASE WHEN NOT EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id)
+                                  THEN s.fin ELSE r.expirada_en END
          FROM cerrada s
         WHERE r.sesion_id = s.id AND r.expirada_en IS NULL
-          AND r.cancelada_por_cierre_en IS NULL AND r.ocupacion_finalizada_en IS NULL
+           AND r.expirada_en IS NULL
      ) SELECT * FROM cerrada`,
-    [sesionId, actor.id, actor.nombre]
+     [sesionId]
   );
   return sesion;
 }

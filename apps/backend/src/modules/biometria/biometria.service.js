@@ -161,7 +161,7 @@ async function responderIdentificacion(id, evento) {
     }
     if (identidad.huella_estado !== "ACTIVA") return rechazo("REFERENCIA_REVOCADA");
     const datosAsociacion = {
-      usuario_id: identidad.estudiante_id,
+      persona_id: identidad.estudiante_id,
       dispositivo_id: identidad.huella_dispositivo,
       slot: identidad.huella_slot,
       enrolamiento_id: identidad.enrolamiento_id,
@@ -225,10 +225,10 @@ function asociacionPendienteValida(identificacion) {
   const identidad = identificacion?.respuesta;
   const huella = identidad?.huella;
   return Boolean(huella && identidad.estudiante_id && huella.estado === "ACTIVA" &&
-    huella.dispositivo_id === identificacion.lector_id &&
+     huella.dispositivo_id === identificacion.dispositivo_id &&
     Number(huella.slot) === Number(identificacion.slot) &&
     referencia.verificarAsociacion({
-      usuario_id: identidad.estudiante_id,
+       persona_id: identidad.estudiante_id,
       dispositivo_id: huella.dispositivo_id,
       slot: huella.slot,
       enrolamiento_id: huella.enrolamiento_id,
@@ -373,7 +373,7 @@ function iniciarRecepcionMQTT() {
 async function revocar(usuarioId) {
   const revocada = await enTransaccion((db) => repo.revocarHuella(db, usuarioId));
   if (!revocada) throw new ErrorApi(404, "HUELLA_NO_ENCONTRADA", "No hay una referencia biométrica activa");
-  return { usuario_id: usuarioId, estado: "REVOCADA" };
+  return { persona_id: usuarioId, estado: "REVOCADA" };
 }
 
 async function confirmarReenrolamiento(actor, usuarioId, capturaId) {
@@ -387,7 +387,7 @@ async function confirmarReenrolamiento(actor, usuarioId, capturaId) {
     if (!captura) throw new ErrorApi(400, "CAPTURA_INVALIDA", "La captura biométrica no es válida o expiró");
     const version = (actual?.version ?? 0) + 1;
     const datos = {
-      usuario_id: usuarioId,
+      persona_id: usuarioId,
       dispositivo_id: captura.dispositivo_id,
       slot: captura.slot,
       enrolamiento_id: capturaId,
@@ -399,7 +399,7 @@ async function confirmarReenrolamiento(actor, usuarioId, capturaId) {
     const { asociacion_mac, asociacion_version } = referencia.firmarAsociacion(datos);
     await repo.guardarHuella(db, { ...datos, asociacion_mac, asociacion_version });
     return {
-      usuario_id: usuarioId,
+      persona_id: usuarioId,
       dispositivo_id: datos.dispositivo_id,
       slot: datos.slot,
       enrolamiento_id: datos.enrolamiento_id,

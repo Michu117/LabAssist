@@ -5,7 +5,7 @@ const biometria = require("../biometria/biometria.repository");
 
 async function buscarPorCedula(pool, cedula) {
   const { rows } = await pool.query(
-    "SELECT id FROM usuario WHERE cedula = $1",
+    "SELECT id FROM persona WHERE cedula = $1",
     [cedula]
   );
   return rows[0] || null;
@@ -13,7 +13,7 @@ async function buscarPorCedula(pool, cedula) {
 
 async function buscarPorCorreo(pool, correo) {
   const { rows } = await pool.query(
-    "SELECT id FROM usuario WHERE correo = $1",
+    "SELECT id FROM persona WHERE correo = $1",
     [correo]
   );
   return rows[0] || null;
@@ -21,7 +21,7 @@ async function buscarPorCorreo(pool, correo) {
 
 async function buscarCuentaPorCorreo(pool, correo) {
   const { rows } = await pool.query(
-    `SELECT usuario_id, clave
+    `SELECT persona_id, clave
        FROM cuenta
       WHERE cuenta = $1`,
     [correo]
@@ -33,28 +33,25 @@ async function buscarCuentaPorCorreo(pool, correo) {
 // columna rol.
 async function buscarUsuarioPorId(pool, id) {
   const { rows } = await pool.query(
-    `SELECT u.id,
-            u.nombre,
-            u.apellido,
-            u.cedula,
-             u.correo,
-             c.debe_cambiar_contrasena,
+    `SELECT p.id,
+            p.nombre, p.apellido, p.cedula, p.correo,
             CASE
-              WHEN e.usuario_id IS NOT NULL THEN 'ESTUDIANTE'
-              WHEN t.usuario_id IS NOT NULL THEN 'TECNICO_DOCENTE'
+              WHEN e.persona_id IS NOT NULL THEN 'ESTUDIANTE'
+              WHEN d.persona_id IS NOT NULL THEN 'DOCENTE'
+              WHEN t.persona_id IS NOT NULL THEN 'TECNICO_DOCENTE'
             END AS tipo
-       FROM usuario u
-       LEFT JOIN cuenta c ON c.usuario_id = u.id
-       LEFT JOIN estudiante e ON e.usuario_id = u.id
-       LEFT JOIN tecnico_docente t ON t.usuario_id = u.id
-      WHERE u.id = $1`,
+       FROM persona p
+       LEFT JOIN estudiante e ON e.persona_id = p.id
+       LEFT JOIN docente d ON d.persona_id = p.id
+       LEFT JOIN tecnico_docente t ON t.persona_id = p.id
+      WHERE p.id = $1`,
     [id]
   );
   return rows[0] || null;
 }
 
-// Crea al estudiante, su cuenta temporal y su huella en una sola transacción.
-async function crearEstudiante(pool, datos, hashClave, captura) {
+// Crea al estudiante y su huella en una sola transacción.
+async function crearEstudiante(pool, datos, captura) {
   const { nombre, apellido, cedula, correo, carrera, ciclo } = datos;
   const cliente = await pool.connect();
 
@@ -70,12 +67,12 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
       throw error;
     }
     const { rows } = await cliente.query(
-      `INSERT INTO usuario (nombre, apellido, cedula, correo)
+     `INSERT INTO persona (nombre, apellido, cedula, correo)
        VALUES ($1, $2, $3, $4)
        RETURNING id`,
       [nombre, apellido, cedula, correo]
     );
-    const usuarioId = rows[0].id;
+     const personaId = rows[0].id;
 
     await cliente.query(
       `WITH carrera_creada AS (
@@ -88,18 +85,12 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
          ON CONFLICT (carrera_id, nombre, paralelo) DO UPDATE SET nombre = EXCLUDED.nombre
          RETURNING id
        )
-       INSERT INTO estudiante (usuario_id, carrera, ciclo, ciclo_id)
-       SELECT $1, $2, $3, ciclo_creado.id FROM ciclo_creado`,
-      [usuarioId, carrera, ciclo]
+        INSERT INTO estudiante (persona_id, carrera_id, ciclo_id)
+        SELECT $1, carrera_creada.id, ciclo_creado.id FROM carrera_creada JOIN ciclo_creado ON true`,
+       [personaId, carrera, ciclo]
     );
-    await cliente.query(
-      `INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena)
-       VALUES ($1, $2, $3, TRUE)`,
-      [usuarioId, correo, hashClave]
-    );
-
     const { asociacion_mac, asociacion_version } = referenciaBiometrica.firmarAsociacion({
-      usuario_id: usuarioId,
+       persona_id: personaId,
       dispositivo_id: capturaBiometrica.dispositivo_id,
       slot: capturaBiometrica.slot,
       enrolamiento_id: captura.id,
@@ -109,7 +100,7 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
       estado: "ACTIVA",
     });
     await biometria.guardarHuella(cliente, {
-      usuario_id: usuarioId,
+       persona_id: personaId,
       dispositivo_id: capturaBiometrica.dispositivo_id,
       slot: capturaBiometrica.slot,
       enrolamiento_id: captura.id,
@@ -120,7 +111,7 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
       version: 1,
     });
     await cliente.query("COMMIT");
-    return usuarioId;
+     return personaId;
   } catch (error) {
     await cliente.query("ROLLBACK");
     throw error;
@@ -129,7 +120,7 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
   }
 }
 
-async function guardarTokenRecuperacion(pool, usuarioId, tokenHash) {
+async function guardarTokenRecuperacion(pool, personaId, tokenHash) {
   const cliente = await pool.connect();
 
   try {
@@ -137,15 +128,15 @@ async function guardarTokenRecuperacion(pool, usuarioId, tokenHash) {
 
     await cliente.query(
       `DELETE FROM recuperacion_contrasena
-       WHERE usuario_id = $1`,
-      [usuarioId]
+        WHERE persona_id = $1`,
+      [personaId]
     );
 
     await cliente.query(
       `INSERT INTO recuperacion_contrasena
-       (usuario_id, token_hash, fecha_expiracion)
+        (persona_id, token_hash, fecha_expiracion)
        VALUES ($1, $2, NOW() + INTERVAL '15 minutes')`,
-      [usuarioId, tokenHash]
+      [personaId, tokenHash]
     );
 
     await cliente.query("COMMIT");
@@ -159,11 +150,11 @@ async function guardarTokenRecuperacion(pool, usuarioId, tokenHash) {
 
 async function buscarTokenRecuperacion(pool, tokenHash) {
   const { rows } = await pool.query(
-    `SELECT usuario_id
+    `SELECT persona_id
      FROM recuperacion_contrasena
      WHERE token_hash = $1
        AND fecha_expiracion > NOW()
-       AND fecha_utilizacion IS NULL`,
+        `,
     [tokenHash]
   );
 
@@ -178,11 +169,9 @@ async function actualizarContrasenaConToken(pool, tokenHash, hashClave) {
 
     const { rows } = await cliente.query(
       `UPDATE recuperacion_contrasena
-       SET fecha_utilizacion = NOW()
        WHERE token_hash = $1
          AND fecha_expiracion > NOW()
-         AND fecha_utilizacion IS NULL
-       RETURNING usuario_id`,
+        RETURNING persona_id`,
       [tokenHash]
     );
 
@@ -191,13 +180,13 @@ async function actualizarContrasenaConToken(pool, tokenHash, hashClave) {
       return false;
     }
 
-    const usuarioId = rows[0].usuario_id;
+     const personaId = rows[0].persona_id;
 
     const resultado = await cliente.query(
       `UPDATE cuenta
        SET clave = $1
-       WHERE usuario_id = $2`,
-      [hashClave, usuarioId]
+        WHERE persona_id = $2`,
+      [hashClave, personaId]
     );
 
     if (resultado.rowCount !== 1) {
@@ -206,9 +195,8 @@ async function actualizarContrasenaConToken(pool, tokenHash, hashClave) {
 
     await cliente.query(
       `DELETE FROM recuperacion_contrasena
-       WHERE usuario_id = $1
-         AND fecha_utilizacion IS NULL`,
-      [usuarioId]
+        WHERE persona_id = $1`,
+      [personaId]
     );
 
     await cliente.query("COMMIT");

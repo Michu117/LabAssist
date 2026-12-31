@@ -2,22 +2,19 @@
 
 async function buscarPorId(pool, id) {
   const { rows } = await pool.query(
-    `SELECT u.id,
-            u.nombre,
-            u.apellido,
-            u.cedula,
-             u.correo,
-             c.debe_cambiar_contrasena,
+    `SELECT p.id, p.nombre, p.apellido, p.cedula, p.correo,
             CASE
-              WHEN e.usuario_id IS NOT NULL THEN 'ESTUDIANTE'
+              WHEN e.persona_id IS NOT NULL THEN 'ESTUDIANTE'
+              WHEN d.persona_id IS NOT NULL THEN 'DOCENTE'
               ELSE 'TECNICO_DOCENTE'
             END AS tipo,
-            e.carrera,
-            e.ciclo
-       FROM usuario u
-       LEFT JOIN cuenta c ON c.usuario_id = u.id
-       LEFT JOIN estudiante e ON e.usuario_id = u.id
-      WHERE u.id = $1`,
+            ca.nombre AS carrera, ci.nombre AS ciclo
+       FROM persona p
+       LEFT JOIN estudiante e ON e.persona_id = p.id
+       LEFT JOIN docente d ON d.persona_id = p.id
+       LEFT JOIN carrera ca ON ca.id = e.carrera_id
+       LEFT JOIN ciclo ci ON ci.id = e.ciclo_id
+      WHERE p.id = $1`,
     [id]
   );
   return rows[0] || null;
@@ -25,7 +22,7 @@ async function buscarPorId(pool, id) {
 
 async function buscarCuentaPorUsuario(pool, id) {
   const { rows } = await pool.query(
-    "SELECT clave FROM cuenta WHERE usuario_id = $1",
+    "SELECT clave FROM cuenta WHERE persona_id = $1",
     [id]
   );
   return rows[0] || null;
@@ -39,7 +36,7 @@ async function actualizarPerfil(pool, id, datos) {
   try {
     await cliente.query("BEGIN");
     await cliente.query(
-      "UPDATE usuario SET nombre = $1, apellido = $2 WHERE id = $3",
+      "UPDATE persona SET nombre = $1, apellido = $2 WHERE id = $3",
       [nombre, apellido, id]
     );
     if (carrera !== undefined) {
@@ -52,12 +49,12 @@ async function actualizarPerfil(pool, id, datos) {
            INSERT INTO ciclo (carrera_id, nombre, paralelo)
            SELECT carrera_creada.id, $2, NULL FROM carrera_creada
            ON CONFLICT (carrera_id, nombre, paralelo) DO UPDATE SET nombre = EXCLUDED.nombre
-           RETURNING id
+            RETURNING id, carrera_id
          )
          UPDATE estudiante
-            SET carrera = $1, ciclo = $2, ciclo_id = ciclo_creado.id
+             SET carrera_id = ciclo_creado.carrera_id, ciclo_id = ciclo_creado.id
            FROM ciclo_creado
-          WHERE usuario_id = $3`,
+           WHERE persona_id = $3`,
         [carrera, ciclo, id]
       );
     }
@@ -72,37 +69,37 @@ async function actualizarPerfil(pool, id, datos) {
 
 async function actualizarClave(pool, id, hashClave) {
   await pool.query(
-    "UPDATE cuenta SET clave = $1, debe_cambiar_contrasena = FALSE WHERE usuario_id = $2",
+    "UPDATE cuenta SET clave = $1 WHERE persona_id = $2",
     [hashClave, id]
   );
 }
 
 async function listar(pool, { limite, offset, tipo, busqueda }) {
   const { rows } = await pool.query(
-    `SELECT u.id,
-            u.nombre,
-            u.apellido,
-            u.cedula,
-            u.correo,
+    `SELECT p.id, p.nombre, p.apellido, p.cedula, p.correo,
             CASE
-              WHEN e.usuario_id IS NOT NULL THEN 'ESTUDIANTE'
+              WHEN e.persona_id IS NOT NULL THEN 'ESTUDIANTE'
+              WHEN d.persona_id IS NOT NULL THEN 'DOCENTE'
               ELSE 'TECNICO_DOCENTE'
             END AS tipo,
-            e.carrera,
-            e.ciclo,
+            ca.nombre AS carrera, ci.nombre AS ciclo,
             COUNT(*) OVER()::int AS total
-       FROM usuario u
-       LEFT JOIN estudiante e ON e.usuario_id = u.id
-       LEFT JOIN tecnico_docente t ON t.usuario_id = u.id
+       FROM persona p
+       LEFT JOIN estudiante e ON e.persona_id = p.id
+       LEFT JOIN docente d ON d.persona_id = p.id
+       LEFT JOIN tecnico_docente t ON t.persona_id = p.id
+       LEFT JOIN carrera ca ON ca.id = e.carrera_id
+       LEFT JOIN ciclo ci ON ci.id = e.ciclo_id
       WHERE ($1::text IS NULL
-             OR ($1 = 'ESTUDIANTE' AND e.usuario_id IS NOT NULL)
-             OR ($1 = 'TECNICO_DOCENTE' AND t.usuario_id IS NOT NULL))
+              OR ($1 = 'ESTUDIANTE' AND e.persona_id IS NOT NULL)
+              OR ($1 = 'DOCENTE' AND d.persona_id IS NOT NULL)
+              OR ($1 = 'TECNICO_DOCENTE' AND t.persona_id IS NOT NULL))
         AND ($2::text IS NULL
-             OR u.nombre ILIKE '%' || $2 || '%'
-             OR u.apellido ILIKE '%' || $2 || '%'
-             OR u.cedula LIKE '%' || $2 || '%'
-             OR u.correo ILIKE '%' || $2 || '%')
-      ORDER BY u.apellido, u.nombre, u.id
+              OR p.nombre ILIKE '%' || $2 || '%'
+              OR p.apellido ILIKE '%' || $2 || '%'
+              OR p.cedula LIKE '%' || $2 || '%'
+              OR p.correo ILIKE '%' || $2 || '%')
+       ORDER BY p.apellido, p.nombre, p.id
       LIMIT $3 OFFSET $4`,
     [tipo ?? null, busqueda ?? null, limite, offset]
   );
@@ -117,7 +114,7 @@ async function crearTecnico(pool, datos, hashClave) {
   try {
     await cliente.query("BEGIN");
     const { rows } = await cliente.query(
-      `INSERT INTO usuario (nombre, apellido, cedula, correo)
+      `INSERT INTO persona (nombre, apellido, cedula, correo)
        VALUES ($1, $2, $3, $4)
        RETURNING id`,
       [nombre, apellido, cedula, correo]
@@ -125,11 +122,11 @@ async function crearTecnico(pool, datos, hashClave) {
     const usuarioId = rows[0].id;
 
     await cliente.query(
-      "INSERT INTO tecnico_docente (usuario_id) VALUES ($1)",
+      "INSERT INTO tecnico_docente (persona_id) VALUES ($1)",
       [usuarioId]
     );
     await cliente.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave) VALUES ($1, $2, $3)",
+      "INSERT INTO cuenta (persona_id, cuenta, clave) VALUES ($1, $2, $3)",
       [usuarioId, correo, hashClave]
     );
 
@@ -152,7 +149,7 @@ async function actualizarUsuario(pool, id, datos) {
   try {
     await cliente.query("BEGIN");
     await cliente.query(
-      "UPDATE usuario SET nombre = $1, apellido = $2, cedula = $3, correo = $4 WHERE id = $5",
+      "UPDATE persona SET nombre = $1, apellido = $2, cedula = $3, correo = $4 WHERE id = $5",
       [nombre, apellido, cedula, correo, id]
     );
     if (carrera !== undefined) {
@@ -168,13 +165,13 @@ async function actualizarUsuario(pool, id, datos) {
            RETURNING id
          )
          UPDATE estudiante
-            SET carrera = $1, ciclo = $2, ciclo_id = ciclo_creado.id
+             SET carrera_id = ciclo_creado.carrera_id, ciclo_id = ciclo_creado.id
            FROM ciclo_creado
-          WHERE usuario_id = $3`,
+           WHERE persona_id = $3`,
         [carrera, ciclo, id]
       );
     }
-    await cliente.query("UPDATE cuenta SET cuenta = $1 WHERE usuario_id = $2", [
+    await cliente.query("UPDATE cuenta SET cuenta = $1 WHERE persona_id = $2", [
       correo,
       id,
     ]);
@@ -188,7 +185,7 @@ async function actualizarUsuario(pool, id, datos) {
 }
 
 async function eliminar(pool, id) {
-  await pool.query("DELETE FROM usuario WHERE id = $1", [id]);
+  await pool.query("DELETE FROM persona WHERE id = $1", [id]);
 }
 
 module.exports = {

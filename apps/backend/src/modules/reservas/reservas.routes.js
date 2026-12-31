@@ -1,6 +1,6 @@
 const { Router } = require("express");
 const ErrorApi = require("../../errores");
-const { autenticar, sinCambioObligatorio } = require("../../middlewares/autenticar");
+const { autenticar } = require("../../middlewares/autenticar");
 const { validar } = require("../../middlewares/validar");
 const controlador = require("./reservas.controller");
 const { esquemaSesion, esquemaReserva } = require("./reservas.schemas");
@@ -14,7 +14,7 @@ function soloEstudiante(req, res, next) {
   return next();
 }
 
-router.use(autenticar, sinCambioObligatorio, soloEstudiante);
+router.use(autenticar, soloEstudiante);
 router.get("/sesiones", controlador.listarSesiones);
 router.get("/sesiones/:sesionId/computadoras", validar(esquemaSesion, "params"), controlador.listarComputadoras);
 router.post("/", validar(esquemaReserva), controlador.reservar);

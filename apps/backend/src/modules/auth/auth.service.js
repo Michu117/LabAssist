@@ -32,15 +32,11 @@ async function registrarEstudiante(datos, actor) {
     throw new ErrorApi(409, "CONFLICTO", "El correo ya está registrado");
   }
 
-  const contrasenaTemporal = crypto.randomBytes(9).toString("base64url");
-  const hash = await bcrypt.hash(contrasenaTemporal, COSTO_BCRYPT);
-
   let id;
   try {
     id = await repositorio.crearEstudiante(
       pool,
       { nombre, apellido, cedula, correo, carrera, ciclo },
-      hash,
       { id: captura_id, actor }
     );
   } catch (error) {
@@ -75,7 +71,6 @@ async function registrarEstudiante(datos, actor) {
     carrera,
     ciclo,
     tipo: "ESTUDIANTE",
-    contrasena_temporal: contrasenaTemporal,
   };
 }
 
@@ -93,12 +88,12 @@ async function iniciarSesion({ correo, contrasena }) {
 
   const usuario = await repositorio.buscarUsuarioPorId(
     pool,
-    cuenta.usuario_id
+    cuenta.persona_id
   );
   if (!usuario) {
     throw new ErrorApi(401, "CREDENCIALES", "Credenciales de acceso inválidas");
   }
-  if (usuario.tipo !== "TECNICO_DOCENTE") {
+  if (!new Set(["DOCENTE", "TECNICO_DOCENTE"]).has(usuario.tipo)) {
     throw new ErrorApi(403, "LOGIN_ESTUDIANTE_NO_DISPONIBLE", "El acceso estudiantil se realiza mediante huella");
   }
 
@@ -115,7 +110,6 @@ async function iniciarSesion({ correo, contrasena }) {
       apellido: usuario.apellido,
       correo: usuario.correo,
         tipo: usuario.tipo,
-        debe_cambiar_contrasena: usuario.debe_cambiar_contrasena,
       },
   };
 }
@@ -147,7 +141,7 @@ async function solicitarRecuperacion({ correo }) {
 
   await repositorio.guardarTokenRecuperacion(
     pool,
-    cuenta.usuario_id,
+    cuenta.persona_id,
     tokenHash
   );
 

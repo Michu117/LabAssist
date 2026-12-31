@@ -10,22 +10,22 @@ async function listarLaboratorios(db) {
 async function consultarPlano(db, laboratorioId, lectores) {
   const { rows } = await db.query(
     `WITH equipos AS (
-       SELECT c.id, c.codigo_pc, c.fila, c.columna, c.estado_fisico,
+       SELECT c.id, c.codigo AS codigo_pc, c.fila, c.columna, c.estado_fisico,
               r.estudiante_id, ${ESTADO_PC} AS estado
          FROM computadora c
          LEFT JOIN reserva r ON r.computadora_id = c.id AND ${VIGENTE}
         WHERE c.laboratorio_id = $1
      )
      SELECT l.id, l.nombre, l.ubicacion, l.habilitado,
-            EXISTS (SELECT 1 FROM biometria_lector b
+             EXISTS (SELECT 1 FROM dispositivo b
                     WHERE b.laboratorio_id = l.id AND b.habilitado AND b.id = ANY($2::text[])) AS asistencia_integrada,
             (SELECT to_jsonb(s) FROM sesion_practica s
               WHERE s.laboratorio_id = l.id AND s.estado IS NOT NULL
               ORDER BY (s.estado = 'ABIERTA') DESC, s.inicio DESC, s.id DESC LIMIT 1) AS sesion,
             COALESCE(jsonb_agg(jsonb_build_object(
-              'id', e.id, 'codigo_pc', e.codigo_pc, 'fila', e.fila, 'columna', e.columna,
+               'id', e.id, 'codigo_pc', e.codigo, 'fila', e.fila, 'columna', e.columna,
               'estado', e.estado, 'estado_fisico', e.estado_fisico
-            ) ORDER BY e.fila, e.columna, e.codigo_pc) FILTER (WHERE e.id IS NOT NULL), '[]') AS computadoras,
+             ) ORDER BY e.fila, e.columna, e.codigo) FILTER (WHERE e.id IS NOT NULL), '[]') AS computadoras,
             count(e.id)::int AS total,
             count(*) FILTER (WHERE e.estado = 'Disponible')::int AS disponibles,
             count(*) FILTER (WHERE e.estado = 'Reservada')::int AS reservadas,
@@ -45,12 +45,13 @@ async function consultarPlano(db, laboratorioId, lectores) {
 
 async function consultarOcupante(db, laboratorioId, computadoraId) {
   const { rows } = await db.query(
-    `SELECT r.asistencia_confirmada_en AS ingreso_en, u.nombre, u.apellido,
+    `SELECT ra.fecha_entrada AS ingreso_en, u.nombre, u.apellido,
             u.cedula AS identificacion
        FROM computadora c
        LEFT JOIN reserva r ON r.computadora_id = c.id AND ${VIGENTE}
-                           AND r.asistencia_confirmada_en IS NOT NULL
-       LEFT JOIN usuario u ON u.id = r.estudiante_id
+                           AND EXISTS (SELECT 1 FROM registro_asistencia ra0 WHERE ra0.reserva_id = r.id)
+            LEFT JOIN persona u ON u.id = r.estudiante_id
+            LEFT JOIN registro_asistencia ra ON ra.reserva_id = r.id
       WHERE c.laboratorio_id = $1 AND c.id = $2`,
     [laboratorioId, computadoraId]
   );

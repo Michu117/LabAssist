@@ -1,5 +1,5 @@
 const { Router } = require("express");
-const { autenticar, sinCambioObligatorio, soloTecnicoDocente } = require("../../middlewares/autenticar");
+const { autenticar, soloTecnicoDocente } = require("../../middlewares/autenticar");
 const { validar } = require("../../middlewares/validar");
 const controlador = require("./laboratorios.controller");
 const {
@@ -7,7 +7,7 @@ const {
 } = require("./laboratorios.schemas");
 
 const router = Router();
-router.use(autenticar, sinCambioObligatorio, soloTecnicoDocente);
+router.use(autenticar, soloTecnicoDocente);
 router.get("/", controlador.listar);
 router.post("/", validar(esquemaCrear), controlador.crear);
 router.get("/lectores", controlador.listarLectores);

@@ -11,10 +11,8 @@ async function sembrarTecnico(pool, datos) {
   const { nombre, apellido, cedula, correo, clave } = datos;
 
   const existente = await pool.query(
-    `SELECT u.id
-       FROM usuario u
-       LEFT JOIN cuenta c ON c.usuario_id = u.id
-      WHERE c.cuenta = $1 OR u.cedula = $2`,
+       `SELECT p.id FROM persona p JOIN cuenta c ON c.persona_id = p.id
+       WHERE c.cuenta = $1 OR p.cedula = $2`,
     [correo, cedula]
   );
   if (existente.rowCount > 0) {
@@ -27,7 +25,7 @@ async function sembrarTecnico(pool, datos) {
   try {
     await cliente.query("BEGIN");
     const { rows } = await cliente.query(
-      `INSERT INTO usuario (nombre, apellido, cedula, correo)
+      `INSERT INTO persona (nombre, apellido, cedula, correo)
        VALUES ($1, $2, $3, $4)
        RETURNING id`,
       [nombre, apellido, cedula, correo]
@@ -35,11 +33,11 @@ async function sembrarTecnico(pool, datos) {
     const usuarioId = rows[0].id;
 
     await cliente.query(
-      "INSERT INTO tecnico_docente (usuario_id) VALUES ($1)",
+      "INSERT INTO tecnico_docente (persona_id) VALUES ($1)",
       [usuarioId]
     );
     await cliente.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave) VALUES ($1, $2, $3)",
+      "INSERT INTO cuenta (persona_id, cuenta, clave) VALUES ($1, $2, $3)",
       [usuarioId, correo, hash]
     );
 

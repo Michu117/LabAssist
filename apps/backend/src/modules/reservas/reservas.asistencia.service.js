@@ -19,10 +19,10 @@ function confirmarAsistenciaVerificada({ estudianteId, sesionId, reservaId }, tr
     if (pc?.estado_fisico !== "NORMAL") throw new ErrorApi(409, "PC_NO_OPERATIVA", "La computadora no está operativa");
 
     const { rows: [reserva] } = await db.query(
-      `SELECT id, asistencia_confirmada_en
+      `SELECT id, (SELECT fecha_entrada FROM registro_asistencia WHERE reserva_id = reserva.id) AS asistencia_confirmada_en
          FROM reserva
         WHERE id = $1 AND expirada_en IS NULL
-          AND cancelada_por_cierre_en IS NULL AND ocupacion_finalizada_en IS NULL
+          AND NOT EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = reserva.id)
         FOR UPDATE`,
       [reservaId]
     );
@@ -30,10 +30,11 @@ function confirmarAsistenciaVerificada({ estudianteId, sesionId, reservaId }, tr
 
     const { rows: [confirmada] } = await db.query(
       `WITH reloj AS MATERIALIZED (SELECT clock_timestamp() AS ahora)
-       UPDATE reserva r SET asistencia_confirmada_en = reloj.ahora FROM reloj
-        WHERE r.id = $1 AND r.asistencia_confirmada_en IS NULL AND r.vence_en > reloj.ahora
-          AND r.expirada_en IS NULL AND r.cancelada_por_cierre_en IS NULL AND r.ocupacion_finalizada_en IS NULL
-        RETURNING r.id, r.asistencia_confirmada_en`,
+       INSERT INTO registro_asistencia (reserva_id, estudiante_id, fecha_entrada)
+       SELECT r.id, r.estudiante_id, reloj.ahora FROM reserva r CROSS JOIN reloj
+        WHERE r.id = $1 AND r.vence_en > reloj.ahora AND r.expirada_en IS NULL
+          AND NOT EXISTS (SELECT 1 FROM registro_asistencia ra WHERE ra.reserva_id = r.id)
+       RETURNING id, fecha_entrada AS asistencia_confirmada_en`,
       [reservaId]
     );
     if (!confirmada) throw new ErrorApi(409, "RESERVA_NO_VIGENTE", "La reserva ya no está vigente");
