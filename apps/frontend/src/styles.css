@@ -193,6 +193,25 @@ button:disabled {
   background: #991b1b;
 }
 
+.kiosco-espera {
+  padding: 3rem 1rem;
+  text-align: center;
+  color: var(--color-gris);
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+}
+
+.kiosco-pcs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 0.75rem;
+}
+
+.kiosco-pcs button {
+  min-height: 4rem;
+  font-size: 1.1rem;
+}
+
 /* Mensajes */
 .error {
   background: var(--color-error-fondo);
@@ -206,6 +225,16 @@ button:disabled {
 .error ul {
   margin: 0.4rem 0 0;
   padding-left: 1.1rem;
+}
+
+.estado-captura {
+  background: #eff6ff;
+  color: #1e3a8a;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 0.8rem 1rem;
+  margin: 1rem 0;
+  font-weight: 600;
 }
 
 .exito {

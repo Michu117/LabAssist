@@ -1,5 +1,8 @@
 // El SQL vive solo en los repositorios.
 
+const referenciaBiometrica = require("../../services/biometria.referencia");
+const biometria = require("../biometria/biometria.repository");
+
 async function buscarPorCedula(pool, cedula) {
   const { rows } = await pool.query(
     "SELECT id FROM usuario WHERE cedula = $1",
@@ -58,21 +61,14 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
   try {
     await cliente.query("BEGIN");
 
-    const capturaResult = await cliente.query(
-      `UPDATE biometria_captura SET estado = 'USADA'
-        WHERE id = $1 AND creada_por = $2 AND slot IS NOT NULL
-          AND estado = 'COMPLETADA'
-          AND expira_en > clock_timestamp()
-        RETURNING plantilla, dispositivo_id, slot`,
-      [captura.id, captura.actor]
-    );
-    if (capturaResult.rows.length === 0) {
+    const capturaBiometrica = await biometria.consumirCaptura(cliente, {
+      capturaId: captura.id, actor: captura.actor, estudianteId: null,
+    });
+    if (!capturaBiometrica) {
       const error = new Error("La captura biométrica no es válida o expiró");
       error.codigo = "CAPTURA_INVALIDA";
       throw error;
     }
-    const plantilla = capturaResult.rows[0];
-
     const { rows } = await cliente.query(
       `INSERT INTO usuario (nombre, apellido, cedula, correo)
        VALUES ($1, $2, $3, $4)
@@ -102,11 +98,27 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
       [usuarioId, correo, hashClave]
     );
 
-    await cliente.query(
-      `INSERT INTO huella_estudiante (usuario_id, plantilla, dispositivo_id, slot)
-       VALUES ($1, $2, $3, $4)`,
-      [usuarioId, plantilla.plantilla, plantilla.dispositivo_id, plantilla.slot]
-    );
+    const { asociacion_mac, asociacion_version } = referenciaBiometrica.firmarAsociacion({
+      usuario_id: usuarioId,
+      dispositivo_id: capturaBiometrica.dispositivo_id,
+      slot: capturaBiometrica.slot,
+      enrolamiento_id: captura.id,
+      referencia_hmac: capturaBiometrica.referencia_hmac,
+      referencia_version: capturaBiometrica.referencia_version,
+      version: referenciaBiometrica.VERSION,
+      estado: "ACTIVA",
+    });
+    await biometria.guardarHuella(cliente, {
+      usuario_id: usuarioId,
+      dispositivo_id: capturaBiometrica.dispositivo_id,
+      slot: capturaBiometrica.slot,
+      enrolamiento_id: captura.id,
+      referencia_hmac: capturaBiometrica.referencia_hmac,
+      referencia_version: capturaBiometrica.referencia_version,
+      asociacion_mac,
+      asociacion_version,
+      version: 1,
+    });
     await cliente.query("COMMIT");
     return usuarioId;
   } catch (error) {

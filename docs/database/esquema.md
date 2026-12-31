@@ -45,11 +45,34 @@ La migración `003_mmr02_biometria.sql` agrega:
 
 - `cuenta.debe_cambiar_contrasena`, para obligar el cambio de la contraseña temporal.
 - `biometria_captura`, que guarda sesiones temporales activadas por un Técnico Docente y su estado MQTT.
-- `huella_estudiante`, que vincula cada estudiante con su plantilla biométrica.
+- `huella_estudiante`, que vincula cada estudiante con su referencia biométrica.
 
-En el alcance actual la plantilla se almacena en PostgreSQL sin cifrado. El
-backend publica la orden por MQTT y la ESP32/AS608 devuelve la plantilla real
-en Base64. La sesión se marca como `USADA` cuando se registra el estudiante.
+`014_biometria_referencias_sin_plantillas.sql` es una migración histórica
+destructiva de una rama de trabajo: elimina columnas y transforma filas legadas.
+El migrador operativo no la selecciona y el historial se conserva; no volver a
+ejecutarla en una base. La nueva `015_hu07_esquema_aditivo.sql` no altera las
+tablas ni los datos de `003`–`013`. Añade:
+
+- `biometria_captura_protegida`, con estado, vencimiento, referencia HMAC,
+  MAC de captura y versiones. Al confirmarse el enrolamiento, el registro
+  temporal pasa a `USADA` y purga los valores transitorios.
+- `huella_estudiante_protegida`, con relación al estudiante real, lector, slot,
+  enrolamiento, referencia HMAC, MAC de asociación, versiones y estado.
+- Índices para reservar slot/captura sin colisiones, manteniendo intactas las
+  columnas y restricciones históricas.
+
+`referencia_hmac` usa HMAC-SHA-256 con clave externa a PostgreSQL. La MAC de
+captura y la de asociación usan claves/dominos distintos y serialización
+versionada, incluyendo estudiante, lector, slot, enrolamiento y estado. Las
+referencias protegidas se autentican antes de usarse para asistencia o
+asignación del kiosco. Las filas históricas de `biometria_captura` y
+`huella_estudiante` permanecen sin convertir; no se usan como fallback ni se
+borran automáticamente. Las huellas del sensor requieren reinscripción física
+si se pierde el modelo; el digesto no es un respaldo biométrico.
+
+La selección exacta de `src/database/migrate.js` aplica `001`–`013` y `015`,
+pero no `014`. No afirmar que la migración elimina automáticamente copias,
+réplicas o respaldos históricos.
 
 ## MMR-03: reservas, sesiones y reportes
 

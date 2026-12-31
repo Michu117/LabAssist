@@ -47,6 +47,13 @@ async function registrarEstudiante(datos, actor) {
     if (error.codigo === "CAPTURA_INVALIDA") {
       throw new ErrorApi(400, "CAPTURA_INVALIDA", error.message);
     }
+    if (error.codigo === "BIOMETRIA_NO_CONFIGURADA") {
+      throw new ErrorApi(
+        503,
+        "BIOMETRIA_NO_CONFIGURADA",
+        "Faltan las claves HMAC para asociar la referencia biométrica"
+      );
+    }
     // 23505 = unique_violation: cubre la carrera entre la consulta y la
     // inserción.
     if (error.code === "23505") {
@@ -90,6 +97,9 @@ async function iniciarSesion({ correo, contrasena }) {
   );
   if (!usuario) {
     throw new ErrorApi(401, "CREDENCIALES", "Credenciales de acceso inválidas");
+  }
+  if (usuario.tipo !== "TECNICO_DOCENTE") {
+    throw new ErrorApi(403, "LOGIN_ESTUDIANTE_NO_DISPONIBLE", "El acceso estudiantil se realiza mediante huella");
   }
 
   // En el token solo viajan el identificador y la expiración.

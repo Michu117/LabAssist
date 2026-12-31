@@ -10,10 +10,11 @@ import { UsuarioNuevo } from "../pages/UsuarioNuevo";
 import { UsuarioDetalle } from "../pages/UsuarioDetalle";
 import { RecuperarContrasena } from "../pages/RecuperarContrasena";
 import { RestablecerContrasena } from "../pages/RestablecerContrasena";
-import { Reservas } from "../pages/Reservas";
+import { Kiosco } from "../pages/Kiosco";
 import { OcupacionLaboratorio } from "../pages/OcupacionLaboratorio";
 import { GestionLaboratorios } from "../pages/GestionLaboratorios";
 import { Reportes } from "../pages/Reportes";
+import { Reservas } from "../pages/Reservas";
 
 export function Rutas() {
   return (
@@ -37,17 +38,18 @@ export function Rutas() {
           <Route path="/perfil/contrasena" element={<CambioContrasena />} />
         </Route>
 
-        <Route element={<RutaProtegida tipo="ESTUDIANTE" />}>
-          <Route path="/reservas" element={<Reservas />} />
-        </Route>
-
         <Route element={<RutaProtegida tipo="TECNICO_DOCENTE" />}>
           <Route path="/ocupacion" element={<OcupacionLaboratorio />} />
+          <Route path="/kiosco" element={<Kiosco />} />
           <Route path="/laboratorios" element={<GestionLaboratorios />} />
           <Route path="/reportes" element={<Reportes />} />
           <Route path="/usuarios" element={<Usuarios />} />
           <Route path="/usuarios/nuevo" element={<UsuarioNuevo />} />
           <Route path="/usuarios/:id" element={<UsuarioDetalle />} />
+        </Route>
+
+        <Route element={<RutaProtegida tipo="ESTUDIANTE" />}>
+          <Route path="/reservas" element={<Reservas />} />
         </Route>
 
         <Route path="/" element={<Navigate to="/perfil" replace />} />

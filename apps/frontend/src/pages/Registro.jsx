@@ -112,8 +112,8 @@ export function Registro() {
         {captura?.estado === "PENDIENTE" ? "Esperando huella…" : "Activar sensor y capturar huella"}
       </button>
       {captura?.estado === "PENDIENTE" && (
-        <p>
-          Captura activa. Esperando la respuesta de la ESP32/AS608...
+        <p className="estado-captura" role="status" aria-live="polite">
+          {captura.instruccion || "Captura activa. El lector está preparando la primera toma."}
         </p>
       )}
       {captura?.estado === "COMPLETADA" && <p>Huella capturada correctamente.</p>}
