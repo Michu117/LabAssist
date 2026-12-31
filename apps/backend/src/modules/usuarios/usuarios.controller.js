@@ -18,13 +18,14 @@ async function editarPerfil(req, res, next) {
   }
 }
 
-async function cambiarContrasena(req, res, next) {
-  try {
-    await servicio.cambiarContrasena(req.usuario.id, req.body);
-    res.status(200).json({ ok: true, data: {} });
-  } catch (error) {
-    next(error);
-  }
+// Identidad mínima para abrir la sesión en el cliente. También responde si aún
+// debe cambiar la contraseña, a diferencia del perfil completo.
+function obtenerSesion(req, res) {
+  const { id, nombre, apellido, correo, tipo, debe_cambiar_contrasena } = req.usuario;
+  res.status(200).json({
+    ok: true,
+    data: { usuario: { id, nombre, apellido, correo, tipo, debe_cambiar_contrasena } },
+  });
 }
 
 async function listar(req, res, next) {
@@ -75,7 +76,7 @@ async function eliminar(req, res, next) {
 module.exports = {
   obtenerPerfil,
   editarPerfil,
-  cambiarContrasena,
+  obtenerSesion,
   listar,
   crear,
   consultar,

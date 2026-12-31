@@ -1,5 +1,6 @@
 const express = require("express");
 const jwt = require("jsonwebtoken");
+const crypto = require("node:crypto");
 const request = require("supertest");
 
 const {
@@ -10,6 +11,8 @@ const {
 
 const hayBase = prepararEntornoPrueba();
 
+const { firmarToken, iniciarAuthDoble } = require("./utilidades/auth");
+const { crearCapturaCompletada } = require("./utilidades/captura");
 const app = hayBase ? require("../src/app") : null;
 const { cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -22,8 +25,6 @@ const registroEstudiante = {
   apellido: "Pérez",
   cedula: "0100000009",
   correo: "ana.perez@unl.edu.ec",
-  contrasena: "Segura123",
-  confirmar_contrasena: "Segura123",
   carrera: "Computación",
   ciclo: "2026-1",
 };
@@ -40,37 +41,32 @@ const mensajeToken = "Se requiere un token de acceso válido";
 
 (hayBase ? describe : describe.skip)("Autorización con JWT", () => {
   let pool;
+  let auth;
   let tokenEstudiante;
   let tokenTecnico;
   let idEstudiante;
+  let idTecnico;
 
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     pool = crearPoolPrueba();
     await reiniciarEsquema(pool);
     await ejecutarMigraciones(pool);
 
+    idTecnico = (await sembrarTecnico(pool, semillaTecnico)).usuarioId;
+    tokenTecnico = firmarToken(idTecnico);
     const registro = await request(app)
       .post("/api/v1/auth/registro")
-      .send(registroEstudiante);
+      .set("Authorization", `Bearer ${tokenTecnico}`)
+      .send({ ...registroEstudiante, captura_id: await crearCapturaCompletada(pool, idTecnico) });
     idEstudiante = registro.body.data.usuario.id;
-
-    const loginEstudiante = await request(app).post("/api/v1/auth/login").send({
-      correo: registroEstudiante.correo,
-      contrasena: registroEstudiante.contrasena,
-    });
-    tokenEstudiante = loginEstudiante.body.data.token;
-
-    await sembrarTecnico(pool, semillaTecnico);
-    const loginTecnico = await request(app).post("/api/v1/auth/login").send({
-      correo: semillaTecnico.correo,
-      contrasena: semillaTecnico.clave,
-    });
-    tokenTecnico = loginTecnico.body.data.token;
+    tokenEstudiante = firmarToken(idEstudiante);
   });
 
   afterAll(async () => {
     await pool.end();
     await cerrarPool();
+    await auth.cerrar();
   });
 
   // Rutas de prueba que usan los mismos middlewares que la API.
@@ -107,17 +103,28 @@ const mensajeToken = "Se requiere un token de acceso válido";
     expect(res.body.error.mensaje).toBe(mensajeToken);
   });
 
-  it("responde 401 con un token firmado con otro secreto", async () => {
-    const tokenFalso = jwt.sign({ sub: String(idEstudiante) }, "otro_secreto", {
-      expiresIn: "1h",
-    });
-
-    const res = await request(crearAppProtegida())
-      .get("/protegida")
-      .set("Authorization", `Bearer ${tokenFalso}`);
-
-    expect(res.status).toBe(401);
-    expect(res.body.error.mensaje).toBe(mensajeToken);
+  it("rechaza tokens de otro emisor, vencidos o con otro algoritmo", async () => {
+    const ajena = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+    const falsos = {
+      "otra clave": firmarToken(idTecnico, { clave: ajena }),
+      "otro emisor": firmarToken(idTecnico, { jwt: { issuer: "otro" } }),
+      "otra audiencia": firmarToken(idTecnico, { jwt: { audience: "otra" } }),
+      vencido: firmarToken(idTecnico, { jwt: { expiresIn: -10 } }),
+      "HS256 con la clave pública": (() => {
+        const parte = (dato) => Buffer.from(JSON.stringify(dato)).toString("base64url");
+        const cuerpo = `${parte({ alg: "HS256", typ: "JWT" })}.${parte({
+          sub: String(idTecnico), iss: "labassist-auth", aud: "labassist", exp: Math.floor(Date.now() / 1000) + 60,
+        })}`;
+        return `${cuerpo}.${crypto.createHmac("sha256", process.env.JWT_PUBLIC_KEY).update(cuerpo).digest("base64url")}`;
+      })(),
+      "sin firma": jwt.sign({ sub: String(idTecnico), iss: "labassist-auth", aud: "labassist" }, "", { algorithm: "none" }),
+    };
+    for (const [caso, token] of Object.entries(falsos)) {
+      const res = await request(crearAppProtegida())
+        .get("/protegida")
+        .set("Authorization", `Bearer ${token}`);
+      expect([caso, res.status, res.body.error?.mensaje]).toEqual([caso, 401, mensajeToken]);
+    }
   });
 
   it("devuelve el usuario autenticado con su tipo", async () => {

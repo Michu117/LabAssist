@@ -3,15 +3,11 @@ const { Router } = require("express");
 const { validar } = require("../../middlewares/validar");
 const { autenticar, soloTecnicoDocente } = require("../../middlewares/autenticar");
 const controlador = require("./auth.controller");
-const {
-  esquemaRegistro,
-  esquemaLogin,
-  esquemaSolicitarRecuperacion,
-  esquemaRestablecerContrasena,
-} = require("./auth.schemas");
-const router = Router();
+const { esquemaRegistro } = require("./auth.schemas");
 
-// Públicos
+// El inicio de sesión y las contraseñas están en apps/auth. El registro sigue
+// aquí porque consume la captura biométrica en la misma transacción.
+const router = Router();
 router.post(
   "/registro",
   autenticar,
@@ -19,17 +15,5 @@ router.post(
   validar(esquemaRegistro),
   controlador.registrar
 );
-router.post("/login", validar(esquemaLogin), controlador.iniciarSesion);
 
-router.post(
-  "/forgot-password",
-  validar(esquemaSolicitarRecuperacion),
-  controlador.solicitarRecuperacion
-);
-
-router.post(
-  "/reset-password",
-  validar(esquemaRestablecerContrasena),
-  controlador.restablecerContrasena
-);
 module.exports = router;

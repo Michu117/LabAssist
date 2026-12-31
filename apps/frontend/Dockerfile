@@ -8,9 +8,11 @@ RUN npm ci
 
 COPY . .
 
-# Vite incrusta VITE_API_URL al compilar; si cambia hay que reconstruir.
+# Vite incrusta estas URL al compilar; si cambian hay que reconstruir.
 ARG VITE_API_URL=http://localhost:3000/api/v1
 ENV VITE_API_URL=$VITE_API_URL
+ARG VITE_AUTH_URL=http://localhost:3001/api/v1
+ENV VITE_AUTH_URL=$VITE_AUTH_URL
 
 RUN npm run build
 

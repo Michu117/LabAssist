@@ -1,0 +1,15 @@
+{
+  "name": "labassist-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pruebas de extremo a extremo de LabAssist con lector y correo simulados",
+  "scripts": {
+    "test": "node ejecutar.js && node fallos.js && node interfaz.js"
+  },
+  "dependencies": {
+    "jsonwebtoken": "^9.0.3",
+    "mqtt": "^5.14.1",
+    "playwright-core": "^1.56.0",
+    "ws": "^8.23.1"
+  }
+}

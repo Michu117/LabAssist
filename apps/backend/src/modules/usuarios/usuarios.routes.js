@@ -9,7 +9,6 @@ const { validar } = require("../../middlewares/validar");
 const controlador = require("./usuarios.controller");
 const {
   esquemaEditarPerfil,
-  esquemaCambiarContrasena,
   esquemaCrearTecnico,
   esquemaEditarUsuario,
   esquemaListarUsuarios,
@@ -22,12 +21,7 @@ const router = Router();
 // "me" como un identificador.
 router.get("/me", autenticar, sinCambioObligatorio, controlador.obtenerPerfil);
 router.patch("/me", autenticar, sinCambioObligatorio, validar(esquemaEditarPerfil), controlador.editarPerfil);
-router.patch(
-  "/me/contrasena",
-  autenticar,
-  validar(esquemaCambiarContrasena),
-  controlador.cambiarContrasena
-);
+router.get("/me/sesion", autenticar, controlador.obtenerSesion);
 
 // Administración de usuarios: solo Técnico Docente.
 router.get(

@@ -1,17 +1,12 @@
 const { WebSocketServer } = require("ws");
-const jwt = require("jsonwebtoken");
-const config = require("../config");
-const { obtenerPool } = require("../database/pool");
-const { buscarUsuarioPorId } = require("../modules/auth/auth.repository");
+const { usuarioDelToken } = require("./token.service");
 
 let servidor;
 
 async function autenticarProtocolo(request) {
-  const token = new URL(request.url, "http://localhost").searchParams.get("token");
-  if (!token || !config.jwtSecret) return null;
   try {
-    const payload = jwt.verify(token, config.jwtSecret);
-    const usuario = await buscarUsuarioPorId(obtenerPool(), Number(payload.sub));
+    const token = new URL(request.url, "http://localhost").searchParams.get("token");
+    const usuario = token ? await usuarioDelToken(token) : null;
     return usuario?.tipo === "TECNICO_DOCENTE" ? usuario : null;
   } catch {
     return null;

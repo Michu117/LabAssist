@@ -1,5 +1,10 @@
 # Esquema de base de datos — MMR-01
 
+> Desde la migración `016`, las cuentas de acceso viven en la base del servicio de
+> autenticación (`apps/auth/src/database/migrations/001_cuentas.sql`) y `reserva`
+> depende de `estudiante`. Las tablas `cuenta` y `recuperacion_contrasena` de esta
+> base quedan sin uso. Ver [`microservicio-auth.md`](../microservicio-auth.md).
+
 Migración aplicada: `apps/backend/src/database/migrations/001_esquema_inicial.sql`.
 
 Se ejecuta con `npm run migrate` y registra lo aplicado en la tabla técnica
@@ -70,8 +75,8 @@ asignación del kiosco. Las filas históricas de `biometria_captura` y
 borran automáticamente. Las huellas del sensor requieren reinscripción física
 si se pierde el modelo; el digesto no es un respaldo biométrico.
 
-La selección exacta de `src/database/migrate.js` aplica `001`–`013` y `015`,
-pero no `014`. No afirmar que la migración elimina automáticamente copias,
+La selección exacta de `src/database/migrate.js` aplica `001`–`013`, `015` y
+`016`, pero no `014`. No afirmar que la migración elimina automáticamente copias,
 réplicas o respaldos históricos.
 
 ## MMR-03: reservas, sesiones y reportes

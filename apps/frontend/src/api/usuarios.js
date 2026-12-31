@@ -9,10 +9,6 @@ export function editarPerfil(datos) {
   return api.patch("/usuarios/me", datos);
 }
 
-export function cambiarContrasena(datos) {
-  return api.patch("/usuarios/me/contrasena", datos);
-}
-
 // Administración (Técnico Docente)
 export function listarUsuarios({ pagina, limite, tipo, busqueda } = {}) {
   const parametros = new URLSearchParams();

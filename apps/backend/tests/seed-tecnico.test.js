@@ -1,10 +1,9 @@
-const bcrypt = require("bcrypt");
-
 const {
   requiereBasePrueba,
   crearPoolPrueba,
   reiniciarEsquema,
 } = require("./utilidades/db");
+const { iniciarAuthDoble } = require("./utilidades/auth");
 const { ejecutarMigraciones } = require("../src/database/migrate");
 const { sembrarTecnico } = require("../src/database/seed-tecnico");
 
@@ -20,8 +19,10 @@ const hayBaseDePruebas = requiereBasePrueba();
 
 (hayBaseDePruebas ? describe : describe.skip)("Semilla del Técnico Docente", () => {
   let pool;
+  let auth;
 
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     pool = crearPoolPrueba();
     await reiniciarEsquema(pool);
     await ejecutarMigraciones(pool);
@@ -29,6 +30,7 @@ const hayBaseDePruebas = requiereBasePrueba();
 
   afterAll(async () => {
     await pool.end();
+    await auth.cerrar();
   });
 
   it("crea el usuario, su cuenta y su fila en tecnico_docente", async () => {
@@ -48,23 +50,11 @@ const hayBaseDePruebas = requiereBasePrueba();
     );
     expect(tecnico.rowCount).toBe(1);
 
-    const cuenta = await pool.query(
-      "SELECT * FROM cuenta WHERE usuario_id = $1",
-      [usuario.rows[0].id]
-    );
-    expect(cuenta.rowCount).toBe(1);
-    expect(cuenta.rows[0].cuenta).toBe(datosSemilla.correo);
-  });
-
-  it("guarda la contraseña como hash de bcrypt y no en texto plano", async () => {
-    await sembrarTecnico(pool, datosSemilla);
-
-    const { rows } = await pool.query("SELECT clave FROM cuenta");
-    const claveGuardada = rows[0].clave;
-
-    expect(claveGuardada).toMatch(/^\$2[aby]\$\d\d\$/);
-    expect(claveGuardada).not.toContain(datosSemilla.clave);
-    expect(await bcrypt.compare(datosSemilla.clave, claveGuardada)).toBe(true);
+    expect(auth.cuentas.get(usuario.rows[0].id)).toMatchObject({
+      correo: datosSemilla.correo,
+      tipo: "TECNICO_DOCENTE",
+      contrasena: datosSemilla.clave,
+    });
   });
 
   it("no duplica el Técnico Docente si ya existe", async () => {
@@ -74,9 +64,8 @@ const hayBaseDePruebas = requiereBasePrueba();
     expect(resultado.creado).toBe(false);
 
     const usuarios = await pool.query("SELECT COUNT(*)::int AS total FROM usuario");
-    const cuentas = await pool.query("SELECT COUNT(*)::int AS total FROM cuenta");
     expect(usuarios.rows[0].total).toBe(1);
-    expect(cuentas.rows[0].total).toBe(1);
+    expect(auth.cuentas.size).toBe(1);
   });
 
   it("la huella queda en NULL porque está fuera de este avance", async () => {

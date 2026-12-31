@@ -9,7 +9,7 @@ const esquemaNombre = z
   .max(100, "El nombre no puede superar 100 caracteres");
 
 // Campos editables desde el perfil propio. correo, cedula, tipo y huella
-// quedan fuera; la contraseña tiene su propio endpoint.
+// quedan fuera; la contraseña se cambia en el servicio de autenticación.
 const esquemaEditarPerfil = z
   .object({
     nombre: esquemaNombre.optional(),
@@ -28,21 +28,6 @@ const esquemaEditarPerfil = z
       .optional(),
   })
   .strict();
-
-const esquemaCambiarContrasena = z
-  .object({
-    contrasena_actual: esquemaContrasena,
-    contrasena: esquemaContrasena,
-    confirmar_contrasena: z
-      .string({ error: "Confirma la contraseña" })
-      .min(8, "La contraseña debe tener entre 8 y 72 caracteres")
-      .max(72, "La contraseña debe tener entre 8 y 72 caracteres"),
-  })
-  .strict()
-  .refine((datos) => datos.contrasena === datos.confirmar_contrasena, {
-    message: "Las contraseñas no coinciden",
-    path: ["confirmar_contrasena"],
-  });
 
 // Creación de un Técnico Docente por otro Técnico Docente.
 const esquemaCrearTecnico = z
@@ -106,7 +91,6 @@ const esquemaId = z.object({
 
 module.exports = {
   esquemaEditarPerfil,
-  esquemaCambiarContrasena,
   esquemaCrearTecnico,
   esquemaEditarUsuario,
   esquemaListarUsuarios,

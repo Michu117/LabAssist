@@ -11,7 +11,7 @@ El contrato de las cuatro operaciones está en [OpenAPI](../api/openapi.yaml). E
 ## Disponibilidad y vencimiento
 
 - El inventario pertenece al laboratorio. Cada sesión tiene inicio y fin, y sus estudiantes se vinculan mediante asignaciones explícitas. Una PC dañada queda fuera de la lista.
-- La transacción toma bloqueos de cuenta y PC y vuelve a comprobar la elegibilidad y el plazo. Los índices únicos parciales impiden dos reservas vigentes de la misma PC o del mismo estudiante. Una reserva anticipada bloquea la PC desde su creación, incluso para otras sesiones.
+- La transacción toma bloqueos de estudiante y PC y vuelve a comprobar la elegibilidad y el plazo. Los índices únicos parciales impiden dos reservas vigentes de la misma PC o del mismo estudiante. Una reserva anticipada bloquea la PC desde su creación, incluso para otras sesiones.
 - El vencimiento se calcula en PostgreSQL como el inicio de la práctica más 15 minutos, o el fin si la práctica es más corta. A partir del vencimiento, la reserva pendiente queda fuera de las consultas. El backend registra su expiración al arrancar y cada 30 segundos, y la operación de reserva puede liberar un bloqueo vencido antes de insertar.
 - El estado operativo `Reservada` se deriva de la reserva vigente. El estado físico de la computadora se conserva por separado.
 

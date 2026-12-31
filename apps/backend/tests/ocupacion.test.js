@@ -1,4 +1,3 @@
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const urlPrueba = process.env.HU05_TEST_DATABASE_URL;
@@ -12,9 +11,9 @@ if (urlPrueba) {
     throw new Error("HU05_TEST_DATABASE_URL requiere una base dedicada local labassist_hu05_test");
   }
   process.env.DATABASE_URL = urlPrueba;
-  process.env.JWT_SECRET = "hu05-pruebas-aisladas";
 }
 
+const { exigirCambio, firmarToken } = require("./utilidades/auth");
 const app = require("../src/app");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -35,10 +34,7 @@ const base = "/api/v1/ocupacion/laboratorios";
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('HU05', 'Prueba', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await pool.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena) VALUES ($1, $2, 'fixture', $3)",
-      [usuario.id, correo, cambiarClave]
-    );
+    if (cambiarClave) exigirCambio(usuario.id);
     await pool.query(tabla === "estudiante"
       ? "INSERT INTO estudiante (usuario_id, carrera, ciclo) VALUES ($1, 'Prueba', '1')"
       : "INSERT INTO tecnico_docente (usuario_id) VALUES ($1)", [usuario.id]);
@@ -46,7 +42,7 @@ const base = "/api/v1/ocupacion/laboratorios";
   }
 
   function get(ruta, actor = tecnico) {
-    const token = jwt.sign({ sub: String(actor) }, process.env.JWT_SECRET);
+    const token = firmarToken(actor);
     return request(app).get(ruta).auth(token, { type: "bearer" });
   }
 
@@ -131,10 +127,10 @@ const base = "/api/v1/ocupacion/laboratorios";
 
   it("refleja una reserva de HU-04 y su vencimiento entre consultas sucesivas", async () => {
     const apertura = await request(app).post(`${base}/${laboratorio}/sesiones`)
-      .auth(jwt.sign({ sub: String(tecnico) }, process.env.JWT_SECRET), { type: "bearer" }).send({});
+      .auth(firmarToken(tecnico), { type: "bearer" }).send({});
     expect(apertura.status).toBe(201);
     const { sesion } = apertura.body.data;
-    const token = jwt.sign({ sub: String(estudiante) }, process.env.JWT_SECRET);
+    const token = firmarToken(estudiante);
     const respuesta = await request(app).post("/api/v1/reservas").auth(token, { type: "bearer" })
       .send({ sesionId: sesion.id, computadoraId: pcs[0] });
     expect(respuesta.status).toBe(201);

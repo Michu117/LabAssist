@@ -8,9 +8,12 @@ const {
 
 const hayBase = prepararEntornoPrueba();
 
+const { firmarToken, iniciarAuthDoble } = require("./utilidades/auth");
+const { crearCapturaCompletada } = require("./utilidades/captura");
 const app = hayBase ? require("../src/app") : null;
 const { cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
+const { reconciliar } = require("../src/database/reconciliar-cuentas");
 const { sembrarTecnico } = require("../src/database/seed-tecnico");
 
 const registroEstudiante = {
@@ -18,8 +21,6 @@ const registroEstudiante = {
   apellido: "Pérez",
   cedula: "0100000009",
   correo: "ana.perez@unl.edu.ec",
-  contrasena: "Segura123",
-  confirmar_contrasena: "Segura123",
   carrera: "Computación",
   ciclo: "2026-1",
 };
@@ -34,38 +35,32 @@ const semillaTecnico = {
 
 (hayBase ? describe : describe.skip)("Administración de usuarios", () => {
   let pool;
+  let auth;
   let tokenEstudiante;
   let tokenTecnico;
   let idEstudiante;
   let idTecnico;
 
-  const iniciarSesion = async (correo, contrasena) => {
-    const res = await request(app)
-      .post("/api/v1/auth/login")
-      .send({ correo, contrasena });
-    return res.body.data;
-  };
-
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     pool = crearPoolPrueba();
     await reiniciarEsquema(pool);
     await ejecutarMigraciones(pool);
 
+    idTecnico = (await sembrarTecnico(pool, semillaTecnico)).usuarioId;
+    tokenTecnico = firmarToken(idTecnico);
     const registro = await request(app)
       .post("/api/v1/auth/registro")
-      .send(registroEstudiante);
+      .set("Authorization", `Bearer ${tokenTecnico}`)
+      .send({ ...registroEstudiante, captura_id: await crearCapturaCompletada(pool, idTecnico) });
     idEstudiante = registro.body.data.usuario.id;
-    tokenEstudiante = (await iniciarSesion(registroEstudiante.correo, "Segura123")).token;
-
-    await sembrarTecnico(pool, semillaTecnico);
-    const tecnico = await iniciarSesion(semillaTecnico.correo, semillaTecnico.clave);
-    tokenTecnico = tecnico.token;
-    idTecnico = tecnico.usuario.id;
+    tokenEstudiante = firmarToken(idEstudiante);
   });
 
   afterAll(async () => {
     await pool.end();
     await cerrarPool();
+    await auth.cerrar();
   });
 
   describe("GET /api/v1/usuarios", () => {
@@ -179,7 +174,7 @@ const semillaTecnico = {
       confirmar_contrasena: "Segura123",
     };
 
-    it("crea un Técnico Docente con 201 y permite iniciar sesión", async () => {
+    it("crea un Técnico Docente con 201 y su cuenta de acceso", async () => {
       const res = await request(app)
         .post("/api/v1/usuarios")
         .set("Authorization", `Bearer ${tokenTecnico}`)
@@ -189,8 +184,11 @@ const semillaTecnico = {
       expect(res.body.data.usuario.tipo).toBe("TECNICO_DOCENTE");
       expect(JSON.stringify(res.body)).not.toContain("clave");
 
-      const sesion = await iniciarSesion(nuevoTecnico.correo, nuevoTecnico.contrasena);
-      expect(sesion.usuario.tipo).toBe("TECNICO_DOCENTE");
+      expect(auth.cuentas.get(res.body.data.usuario.id)).toMatchObject({
+        correo: nuevoTecnico.correo,
+        tipo: "TECNICO_DOCENTE",
+        contrasena: nuevoTecnico.contrasena,
+      });
     });
 
     it("rechaza cédula o correo duplicados con 409", async () => {
@@ -213,7 +211,7 @@ const semillaTecnico = {
   });
 
   describe("PATCH /api/v1/usuarios/:id", () => {
-    it("actualiza usuario.correo y cuenta.cuenta en la misma transacción", async () => {
+    it("actualiza el correo del usuario y el de su cuenta de acceso", async () => {
       const correoNuevo = "ana.perez2@unl.edu.ec";
 
       const res = await request(app)
@@ -225,14 +223,11 @@ const semillaTecnico = {
       expect(res.body.data.usuario.correo).toBe(correoNuevo);
 
       const { rows } = await pool.query(
-        "SELECT u.correo, c.cuenta FROM usuario u JOIN cuenta c ON c.usuario_id = u.id WHERE u.id = $1",
+        "SELECT correo FROM usuario WHERE id = $1",
         [idEstudiante]
       );
       expect(rows[0].correo).toBe(correoNuevo);
-      expect(rows[0].cuenta).toBe(correoNuevo);
-
-      const sesion = await iniciarSesion(correoNuevo, "Segura123");
-      expect(sesion.usuario.id).toBe(idEstudiante);
+      expect(auth.cuentas.get(idEstudiante).correo).toBe(correoNuevo);
     });
 
     it("rechaza intentar cambiar tipo o huella con 400", async () => {
@@ -292,6 +287,7 @@ const semillaTecnico = {
         .get(`/api/v1/usuarios/${idEstudiante}`)
         .set("Authorization", `Bearer ${tokenTecnico}`);
       expect(consulta.status).toBe(404);
+      expect(auth.cuentas.has(idEstudiante)).toBe(false);
     });
 
     it("responde 404 al eliminar un usuario inexistente", async () => {
@@ -300,6 +296,73 @@ const semillaTecnico = {
         .set("Authorization", `Bearer ${tokenTecnico}`);
 
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe("Consistencia con el servicio de autenticación", () => {
+    const datos = {
+      nombre: "Eva", apellido: "Lara", cedula: "1000000016", correo: "eva.lara@unl.edu.ec",
+      contrasena: "Segura123", confirmar_contrasena: "Segura123",
+    };
+    const pedir = (metodo, ruta) => request(app)[metodo](`/api/v1/usuarios${ruta}`)
+      .set("Authorization", `Bearer ${tokenTecnico}`);
+    const existe = async (correo) =>
+      (await pool.query("SELECT 1 FROM usuario WHERE correo = $1", [correo])).rowCount === 1;
+
+    beforeEach(() => jest.spyOn(console, "error").mockImplementation(() => {}));
+    afterEach(() => {
+      auth.fallar = null;
+      jest.restoreAllMocks();
+    });
+
+    it.each(["antes", "despues"])("no deja usuarios ni cuentas a medias si falla al crear (%s)", async (momento) => {
+      const total = auth.cuentas.size;
+      auth.fallar = momento;
+      const res = await pedir("post", "").send(datos);
+
+      expect(res.status).toBe(503);
+      expect(res.body.error.codigo).toBe("AUTH_NO_DISPONIBLE");
+      expect(await existe(datos.correo)).toBe(false);
+      expect(auth.cuentas.size).toBe(total);
+    });
+
+    it("no cambia nada si auth no responde al editar el correo o eliminar", async () => {
+      const { id } = (await pedir("post", "").send(datos)).body.data.usuario;
+      auth.fallar = "antes";
+
+      expect((await pedir("patch", `/${id}`).send({ correo: "eva.otra@unl.edu.ec" })).status).toBe(503);
+      expect((await pedir("delete", `/${id}`)).status).toBe(503);
+      expect(await existe(datos.correo)).toBe(true);
+      expect(auth.cuentas.get(id).correo).toBe(datos.correo);
+
+      // Lo que no toca la cuenta sigue funcionando durante el corte.
+      expect((await pedir("patch", `/${id}`).send({ nombre: "Evita" })).status).toBe(200);
+      expect((await pedir("get", `/${id}`)).body.data.usuario.nombre).toBe("Evita");
+    });
+
+    it("no toca la cuenta si la base impide eliminar al usuario", async () => {
+      const { rows: [{ id }] } = await pool.query("SELECT id FROM usuario WHERE correo = $1", [datos.correo]);
+      await crearCapturaCompletada(pool, id);
+
+      expect((await pedir("delete", `/${id}`)).status).toBe(500);
+      expect(auth.cuentas.has(id)).toBe(true);
+    });
+
+    it("reconcilia cuentas huérfanas y correos distintos sin tocar las recientes", async () => {
+      const { rows: [{ id }] } = await pool.query("SELECT id FROM usuario WHERE correo = $1", [datos.correo]);
+      auth.cuentas.get(id).correo = "desfasado@unl.edu.ec";
+      auth.cuentas.set(90001, { correo: "vieja@unl.edu.ec", creada_en: new Date(Date.now() - 3600000) });
+      auth.cuentas.set(90002, { correo: "reciente@unl.edu.ec", creada_en: new Date() });
+
+      const informe = await reconciliar(pool);
+      expect(informe.huerfanas.map((c) => c.usuario_id)).toEqual([90001]);
+      expect(informe.correoDistinto).toEqual([{ usuario_id: id, correo: datos.correo }]);
+      expect(auth.cuentas.has(90001)).toBe(true);
+
+      await reconciliar(pool, { aplicar: true });
+      expect(auth.cuentas.has(90001)).toBe(false);
+      expect(auth.cuentas.has(90002)).toBe(true);
+      expect(auth.cuentas.get(id).correo).toBe(datos.correo);
     });
   });
 });

@@ -1,4 +1,3 @@
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const urlPrueba = process.env.HU04_TEST_DATABASE_URL;
@@ -12,9 +11,9 @@ if (urlPrueba) {
     throw new Error("HU04_TEST_DATABASE_URL requiere una base dedicada local labassist_hu04_test");
   }
   process.env.DATABASE_URL = urlPrueba;
-  process.env.JWT_SECRET = "hu04-pruebas-aisladas";
 }
 
+const { exigirCambio, firmarToken } = require("./utilidades/auth");
 const app = require("../src/app");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -22,7 +21,7 @@ const { iniciarExpiracionReservas } = require("../src/modules/reservas/reservas.
 const base = "/api/v1/reservas";
 
 function token(id) {
-  return jwt.sign({ sub: String(id) }, process.env.JWT_SECRET);
+  return firmarToken(id);
 }
 
 (urlPrueba ? describe : describe.skip)("HU-04 · Reservas", () => {
@@ -39,10 +38,7 @@ function token(id) {
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('HU04', 'Prueba', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await pool.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena) VALUES ($1, $2, 'fixture', $3)",
-      [usuario.id, correo, cambiarClave]
-    );
+    if (cambiarClave) exigirCambio(usuario.id);
     if (estudiante) {
       await pool.query("INSERT INTO estudiante (usuario_id, carrera, ciclo) VALUES ($1, 'Prueba', '1')", [usuario.id]);
     } else {

@@ -1,5 +1,4 @@
 const crypto = require("node:crypto");
-const jwt = require("jsonwebtoken");
 const mqtt = require("mqtt");
 const request = require("supertest");
 const { once } = require("node:events");
@@ -20,12 +19,12 @@ if (basePrueba || brokerPrueba) {
   process.env.DATABASE_URL = basePrueba;
   process.env.MQTT_URL = brokerPrueba;
   process.env.MQTT_DEVICE_ID = lector;
-  process.env.JWT_SECRET = "jwt-prueba-biometria";
   process.env.BIOMETRIA_CLAVES_JSON = JSON.stringify(claves);
   process.env.BIOMETRIA_HMAC_PLANTILLA = "ab".repeat(32);
   process.env.BIOMETRIA_HMAC_ASOCIACION = "cd".repeat(32);
 }
 
+const { firmarToken, iniciarAuthDoble } = require("./utilidades/auth");
 const app = require("../src/app");
 const referenciaBiometrica = require("../src/services/biometria.referencia");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
@@ -36,12 +35,12 @@ const prefijo = "labassist/biometria";
 const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 (basePrueba && brokerPrueba ? describe : describe.skip)("Biometría sobre PostgreSQL y MQTT", () => {
-  let db, cliente, backend, tecnico, otroTecnico, alumno, laboratorio, pc, pc2, captura, sesion, modo, reserva;
+  let auth, db, cliente, backend, tecnico, otroTecnico, alumno, laboratorio, pc, pc2, captura, sesion, modo, reserva;
   const recibidos = [];
   let indice = 0;
 
   function autenticar(llamada, actor = tecnico) {
-    return llamada.auth(jwt.sign({ sub: String(actor) }, process.env.JWT_SECRET), { type: "bearer" });
+    return llamada.auth(firmarToken(actor), { type: "bearer" });
   }
   const post = (ruta, datos = {}, actor) => autenticar(request(app).post(raiz + ruta), actor).send(datos);
   const get = (ruta, actor) => autenticar(request(app).get(raiz + ruta), actor);
@@ -82,7 +81,6 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('Fixture', 'Técnico', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await db.query("INSERT INTO cuenta (usuario_id, cuenta, clave) VALUES ($1, $2, 'fixture')", [id, correo]);
     await db.query("INSERT INTO tecnico_docente VALUES ($1)", [id]);
     return id;
   }
@@ -93,15 +91,12 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('Fixture', 'Estudiante', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await db.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena) VALUES ($1, $2, 'fixture', FALSE)",
-      [id, correo]
-    );
     await db.query("INSERT INTO estudiante (usuario_id, carrera, ciclo) VALUES ($1, 'Computación', '1')", [id]);
     return id;
   }
 
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     db = obtenerPool();
     const { rows: [entorno] } = await db.query(
       "SELECT current_database() AS nombre, to_regclass('public.migracion') AS migracion"
@@ -132,6 +127,7 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   afterAll(async () => {
     await Promise.all([cliente?.endAsync(true), backend?.endAsync(true)]);
     await cerrarPool();
+    await auth?.cerrar();
   });
 
   test("asigna un slot libre, autentica resultados y vincula una captura de un solo uso al estudiante", async () => {
@@ -188,7 +184,6 @@ const esperar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     expect(referenciaBiometrica.verificarAsociacion(huella)).toBe(true);
     expect((await db.query("SELECT 1 FROM huella_estudiante WHERE usuario_id=$1", [alumno])).rowCount).toBe(0);
     expect((await get(ruta)).body.data.captura.estado).toBe("USADA");
-    await db.query("UPDATE cuenta SET debe_cambiar_contrasena = FALSE WHERE usuario_id = $1", [alumno]);
 
     const segunda = (await post("/biometria/capturas")).body.data;
     expect(await siguiente("ENROLAR")).toMatchObject({ captura_id: segunda.captura_id, slot: 3 });
