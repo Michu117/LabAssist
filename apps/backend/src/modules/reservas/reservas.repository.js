@@ -103,9 +103,9 @@ async function buscarActiva(db, estudianteId, soloManual = true) {
   return rows[0] || null;
 }
 
-async function bloquearCuenta(db, estudianteId) {
+async function bloquearEstudiante(db, estudianteId) {
   const { rowCount } = await db.query(
-    "SELECT usuario_id FROM cuenta WHERE usuario_id = $1 FOR UPDATE",
+    "SELECT usuario_id FROM estudiante WHERE usuario_id = $1 FOR UPDATE",
     [estudianteId]
   );
   return rowCount > 0;
@@ -179,5 +179,5 @@ async function registrarVinculo(db, estudianteId, sesionId) {
 module.exports = {
   VIGENTE, ESTADO_PC,
   listarSesiones, buscarSesion, listarComputadoras, buscarActiva,
-  bloquearCuenta, bloquearComputadora, expirar, insertar, registrarVinculo,
+  bloquearEstudiante, bloquearComputadora, expirar, insertar, registrarVinculo,
 };

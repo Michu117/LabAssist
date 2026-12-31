@@ -1,4 +1,3 @@
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const urlPrueba = process.env.HU06_TEST_DATABASE_URL;
@@ -12,9 +11,9 @@ if (urlPrueba) {
     throw new Error("HU06_TEST_DATABASE_URL requiere una base dedicada local labassist_hu06_test");
   }
   process.env.DATABASE_URL = urlPrueba;
-  process.env.JWT_SECRET = "hu06-pruebas-aisladas";
 }
 
+const { exigirCambio, firmarToken } = require("./utilidades/auth");
 const app = require("../src/app");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -52,11 +51,7 @@ function pdfParser(res, callback) {
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('HU06', 'Prueba', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await pool.query(
-      `INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena)
-       VALUES ($1, $2, 'fixture', $3)`,
-      [usuario.id, correo, cambiarClave]
-    );
+    if (cambiarClave) exigirCambio(usuario.id);
     await pool.query(
       tabla === "estudiante"
         ? "INSERT INTO estudiante (usuario_id, carrera, ciclo, ciclo_id) VALUES ($1, 'Computación', '1', $2)"
@@ -67,7 +62,7 @@ function pdfParser(res, callback) {
   }
 
   function token(actor) {
-    return jwt.sign({ sub: String(actor) }, process.env.JWT_SECRET);
+    return firmarToken(actor);
   }
 
   function get(ruta, actor = tecnico) {

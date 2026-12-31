@@ -1,4 +1,3 @@
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const urlPrueba = process.env.LABORATORIOS_TEST_DATABASE_URL;
@@ -12,9 +11,9 @@ if (urlPrueba) {
     throw new Error("LABORATORIOS_TEST_DATABASE_URL requiere la base local dedicada labassist_laboratorios_test");
   }
   process.env.DATABASE_URL = urlPrueba;
-  process.env.JWT_SECRET = "laboratorios-pruebas-aisladas";
 }
 
+const { exigirCambio, firmarToken } = require("./utilidades/auth");
 const app = require("../src/app");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -33,10 +32,7 @@ const base = "/api/v1/laboratorios";
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('Prueba', 'Laboratorios', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
-    await pool.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena) VALUES ($1, $2, 'fixture', $3)",
-      [usuario.id, correo, cambiarClave]
-    );
+    if (cambiarClave) exigirCambio(usuario.id);
     await pool.query(esTecnico
       ? "INSERT INTO tecnico_docente (usuario_id) VALUES ($1)"
       : "INSERT INTO estudiante (usuario_id, carrera, ciclo) VALUES ($1, 'Prueba', '1')", [usuario.id]);
@@ -44,7 +40,7 @@ const base = "/api/v1/laboratorios";
   }
 
   function autorizar(solicitud, actor) {
-    return solicitud.auth(jwt.sign({ sub: String(actor) }, process.env.JWT_SECRET), { type: "bearer" });
+    return solicitud.auth(firmarToken(actor), { type: "bearer" });
   }
 
   function crear(cuerpo, actor = tecnico) {

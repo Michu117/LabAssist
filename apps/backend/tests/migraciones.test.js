@@ -51,7 +51,7 @@ const hayBaseDePruebas = requiereBasePrueba();
     const { rows } = await pool.query(
       "SELECT COUNT(*)::int AS total FROM migracion"
     );
-    expect(rows[0].total).toBe(14);
+    expect(rows[0].total).toBe(15);
     expect((await pool.query("SELECT 1 FROM migracion WHERE nombre LIKE '014_%'")).rowCount).toBe(0);
     expect((await pool.query("SELECT 1 FROM migracion WHERE nombre = '015_hu07_esquema_aditivo.sql'")).rowCount).toBe(1);
   });
@@ -78,7 +78,7 @@ const hayBaseDePruebas = requiereBasePrueba();
       "INSERT INTO huella_estudiante(usuario_id,plantilla,dispositivo_id,slot) VALUES($1,'huella-fixture','lector-historico',17)", [id]
     );
 
-    expect(await ejecutarMigraciones(pool)).toEqual(["015_hu07_esquema_aditivo.sql"]);
+    expect(await ejecutarMigraciones(pool)).toEqual(["015_hu07_esquema_aditivo.sql", "016_reserva_sin_cuenta.sql"]);
     expect(await ejecutarMigraciones(pool)).toEqual([]);
     expect((await pool.query("SELECT estado,plantilla,slot FROM biometria_captura WHERE id=$1", ["a".repeat(64)])).rows)
       .toEqual([{ estado: "COMPLETADA", plantilla: "plantilla-fixture", slot: 17 }]);

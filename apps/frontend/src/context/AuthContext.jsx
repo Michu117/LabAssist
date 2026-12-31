@@ -22,14 +22,6 @@ export function AuthProvider({ children }) {
     setUsuario(null);
   }
 
-  function actualizarUsuario(cambios) {
-    setUsuario((actual) => {
-      const actualizado = { ...actual, ...cambios };
-      localStorage.setItem("usuario", JSON.stringify(actualizado));
-      return actualizado;
-    });
-  }
-
   return (
     <ContextoAuth.Provider
       value={{
@@ -37,7 +29,6 @@ export function AuthProvider({ children }) {
         esTecnico: usuario?.tipo === "TECNICO_DOCENTE",
         abrirSesion,
         cerrarSesion,
-        actualizarUsuario,
       }}
     >
       {children}

@@ -15,6 +15,7 @@ const MIGRACIONES_HABILITADAS = new Set([
   "009_biometria_lectores.sql", "010_lector_sin_laboratorio.sql",
   "011_mmr03_reportes.sql", "012_mmr03_academico.sql",
   "013_mmr03_paralelo_codigo_asignatura.sql", "015_hu07_esquema_aditivo.sql",
+  "016_reserva_sin_cuenta.sql",
 ]);
 
 // Tabla técnica (no pertenece al dominio UML) que registra las migraciones

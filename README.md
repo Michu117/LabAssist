@@ -22,17 +22,19 @@ Este avance corresponde a **MMR-01: Autenticación y Control de Acceso** (módul
 ```text
 LabAssist/
 ├── apps/
+│   ├── auth/           # Servicio de autenticación, con su propia base
 │   ├── backend/        # API REST (Express)
 │   └── frontend/       # Cliente web (React + Vite)
 ├── docs/
 │   ├── api/openapi.yaml        # Contrato OpenAPI 3
 │   ├── database/esquema.md     # Esquema de PostgreSQL
 │   └── diagrama-dominio.png    # Diagrama de dominio (UML)
+├── pruebas-e2e/        # Flujo completo con lector simulado
 ├── .env.example        # Variables para Docker Compose
 └── docker-compose.yml
 ```
 
-Frontend y backend tienen su propio `package.json` y se instalan y ejecutan por separado.
+Cada aplicación tiene su propio `package.json` y se instala y ejecuta por separado. El login puede desplegarse en otro proveedor: consulta [`docs/microservicio-auth.md`](docs/microservicio-auth.md), que también explica cómo migrar una instalación existente.
 
 ## Requisitos
 
@@ -52,9 +54,10 @@ cd LabAssist
 
    ```bash
    cp .env.example .env
+   node apps/auth/src/generar-claves.js >> .env   # solo la primera vez
    ```
 
-2. Construye y levanta la base de datos, el broker MQTT, el backend y el frontend:
+2. Construye y levanta las bases de datos, el broker MQTT, la autenticación, el backend y el frontend:
 
    ```bash
    docker compose up -d --wait db
@@ -83,6 +86,7 @@ cd LabAssist
    | --- | --- |
    | Frontend | <http://localhost:5173> |
    | API | <http://localhost:3000/api/v1> |
+   | Autenticación | <http://localhost:3001/api/v1> |
    | Estado de la API | <http://localhost:3000/api/v1/salud> |
    | PostgreSQL | `127.0.0.1:5432` |
 
@@ -96,7 +100,7 @@ docker compose down              # detiene el sistema y conserva los datos
 
 > `docker compose down -v` borra también el volumen de la base de datos. Úsalo solo si quieres empezar desde cero.
 
-`VITE_API_URL` se incluye en el frontend al compilar. Si la cambias en `.env`, reconstruye la imagen con `docker compose up --build -d frontend`.
+`VITE_API_URL` y `VITE_AUTH_URL` se incluyen en el frontend al compilar. Si las cambias en `.env`, reconstruye la imagen con `docker compose up --build -d frontend`.
 
 Si el puerto `5432` ya está ocupado por un PostgreSQL local, detén ese servicio o cambia el puerto publicado de `db` en `docker-compose.yml` (por ejemplo, `127.0.0.1:5434:5432`).
 
@@ -104,24 +108,38 @@ Si el puerto `5432` ya está ocupado por un PostgreSQL local, detén ese servici
 
 ### 1. Base de datos
 
-Con PostgreSQL en ejecución, crea la base de datos:
+Con PostgreSQL en ejecución, crea las bases de datos:
 
 ```bash
 createdb -U postgres labassist
+createdb -U postgres labassist_auth
 ```
 
-### 2. Backend
+### 2. Autenticación
+
+```bash
+cd apps/auth
+npm install
+npm run generar:claves   # copia los valores a los .env de auth y backend
+cp .env.example .env     # completa JWT_PRIVATE_KEY y AUTH_INTERNAL_KEY
+npm run migrate
+npm run dev              # inicia el servicio en http://localhost:3001
+```
+
+### 3. Backend
+
+En otra terminal, con la autenticación en marcha:
 
 ```bash
 cd apps/backend
-cp .env.example .env     # ajusta DATABASE_URL y JWT_SECRET si es necesario
+cp .env.example .env     # completa JWT_PUBLIC_KEY y AUTH_INTERNAL_KEY
 npm install
 npm run migrate          # crea las tablas
 npm run seed:tecnico     # crea el primer Técnico Docente
 npm run dev              # inicia la API en http://localhost:3000
 ```
 
-### 3. Frontend
+### 4. Frontend
 
 En otra terminal:
 
@@ -142,21 +160,37 @@ Para generar la versión de producción: `npm run build` (salida en `dist/`) y `
 | --- | --- | --- |
 | `PORT` | Puerto de la API | `3000` |
 | `DATABASE_URL` | Conexión a PostgreSQL | `postgresql://postgres:postgres@localhost:5432/labassist` |
-| `JWT_SECRET` | Secreto para firmar los tokens | `secreto_local_de_desarrollo` |
-| `JWT_EXPIRES_IN` | Vigencia del token | `1h` |
+| `JWT_PUBLIC_KEY` | Clave pública para verificar los tokens | `npm run generar:claves` en `apps/auth` |
+| `AUTH_URL` | URL del servicio de autenticación | `http://localhost:3001` |
+| `AUTH_INTERNAL_KEY` | Clave de la API interna, igual en auth | `npm run generar:claves` en `apps/auth` |
+| `AUTH_TIMEOUT_MS` | Espera máxima a auth (opcional) | `10000` |
 | `FRONTEND_URL` | Origen permitido por CORS | `http://localhost:5173` |
 | `SEED_TECNICO_*` | Datos del primer Técnico Docente (`NOMBRE`, `APELLIDO`, `CEDULA`, `CORREO`, `CLAVE`) | Ver `.env.example` |
 | `TEST_DATABASE_URL` | Base de datos de pruebas (solo para `npm test`) | `postgresql://postgres:postgres@localhost:5432/labassist_test` |
+
+### Autenticación (`apps/auth/.env`)
+
+| Variable | Descripción | Ejemplo |
+| --- | --- | --- |
+| `PORT` | Puerto del servicio | `3001` |
+| `DATABASE_URL` | Base propia de cuentas | `postgresql://postgres:postgres@localhost:5432/labassist_auth` |
+| `JWT_PRIVATE_KEY` | Clave privada para firmar los tokens | `npm run generar:claves` |
+| `AUTH_INTERNAL_KEY` | Clave de la API interna, igual en el backend | `npm run generar:claves` |
+| `JWT_EXPIRES_IN` | Vigencia del token | `1h` |
+| `FRONTEND_URL` | Origen permitido por CORS y base de los enlaces de recuperación | `http://localhost:5173` |
+| `TRUST_PROXY` | Proxies delante del servicio | `0` |
+| `GMAIL_*` | Credenciales de Gmail API para recuperar contraseñas | Ver `.env.example` |
 
 ### Frontend (`apps/frontend/.env`)
 
 | Variable | Descripción | Ejemplo |
 | --- | --- | --- |
 | `VITE_API_URL` | URL base de la API | `http://localhost:3000/api/v1` |
+| `VITE_AUTH_URL` | URL base de la autenticación | `http://localhost:3001/api/v1` |
 
 ### Docker Compose (`.env` en la raíz)
 
-Incluye `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` para el contenedor de la base de datos, además de las variables del backend y `VITE_API_URL`. El `DATABASE_URL` del backend se arma automáticamente a partir de ellas.
+Incluye `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` para el contenedor de la base de datos, `AUTH_POSTGRES_PASSWORD` para la base de autenticación, las claves generadas y las variables de los demás servicios. Cada `DATABASE_URL` se arma automáticamente.
 
 > Los valores de los archivos `.env.example` son genéricos y solo sirven para desarrollo local. Cámbialos antes de cualquier despliegue. Los archivos `.env` no se suben al repositorio.
 
@@ -167,7 +201,7 @@ Inicia sesión en <http://localhost:5173/login> con el Técnico Docente creado p
 - **Correo:** `tecnico@unl.edu.ec`
 - **Contraseña:** `Tecnico123`
 
-Los estudiantes se registran por su cuenta en `/registro`. Solo un Técnico Docente puede crear otros Técnicos Docentes desde `/usuarios/nuevo`.
+Un Técnico Docente registra a los estudiantes con su huella en `/registro`; ellos no inician sesión con contraseña. Solo un Técnico Docente puede crear otros Técnicos Docentes desde `/usuarios/nuevo`.
 
 | Ruta | Pantalla | Acceso |
 | --- | --- | --- |
@@ -181,16 +215,26 @@ Los estudiantes se registran por su cuenta en `/registro`. Solo un Técnico Doce
 
 ## API
 
-Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs/api/openapi.yaml).
+Prefijo: `/api/v1`. El contrato completo está en [`docs/api/openapi.yaml`](docs/api/openapi.yaml) y el de autenticación en [`docs/api/openapi-auth.yaml`](docs/api/openapi-auth.yaml).
+
+Servicio de autenticación (puerto 3001):
+
+| Método | Endpoint | Función | Acceso |
+| --- | --- | --- | --- |
+| POST | `/auth/login` | Iniciar sesión | Público |
+| PATCH | `/auth/contrasena` | Cambiar contraseña | Autenticado |
+| POST | `/auth/forgot-password` | Solicitar enlace de recuperación | Público |
+| POST | `/auth/reset-password` | Restablecer contraseña con el enlace | Público |
+
+Backend (puerto 3000):
 
 | Método | Endpoint | Función | Acceso |
 | --- | --- | --- | --- |
 | GET | `/salud` | Estado de la API | Público |
 | POST | `/auth/registro` | Registrar estudiante con huella | Técnico Docente |
-| POST | `/auth/login` | Iniciar sesión | Público |
+| GET | `/usuarios/me/sesion` | Identidad del usuario del token | Autenticado |
 | GET | `/usuarios/me` | Consultar perfil propio | Autenticado |
 | PATCH | `/usuarios/me` | Editar perfil propio | Autenticado |
-| PATCH | `/usuarios/me/contrasena` | Cambiar contraseña | Autenticado |
 | GET | `/usuarios` | Listar usuarios | Técnico Docente |
 | POST | `/usuarios` | Crear Técnico Docente | Técnico Docente |
 | GET | `/usuarios/:id` | Consultar usuario | Técnico Docente |
@@ -264,7 +308,7 @@ Las rutas protegidas exigen el encabezado `Authorization: Bearer <token>`.
 
 ## Pruebas
 
-Las pruebas del backend usan una base de datos separada, definida en `TEST_DATABASE_URL`. Su nombre debe contener `test`; si la variable no está definida, las pruebas de base de datos se omiten.
+Las pruebas de `apps/backend` y `apps/auth` usan una base de datos separada, definida en `TEST_DATABASE_URL`. Su nombre debe contener `test`; si la variable no está definida, las pruebas de base de datos se omiten.
 
 **Con PostgreSQL local:**
 
@@ -282,6 +326,8 @@ cd apps/backend
 npm install
 TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/labassist_test npm test
 ```
+
+**De extremo a extremo:** [`pruebas-e2e`](pruebas-e2e/README.md) recorre todo el sistema con el lector de huellas y el correo simulados.
 
 ## Flujo de trabajo
 

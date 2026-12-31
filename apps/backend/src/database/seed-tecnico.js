@@ -1,56 +1,22 @@
-const bcrypt = require("bcrypt");
-
 const config = require("../config");
 const { crearPool } = require("./pool");
+const { crearTecnico } = require("../modules/usuarios/usuarios.repository");
 
-const COSTO_BCRYPT = 10;
-
-// Crea el primer Técnico Docente. Es idempotente: si la cuenta ya existe,
-// no vuelve a insertar nada.
+// Crea el primer Técnico Docente y su cuenta en el servicio de autenticación, que
+// debe estar en marcha. Es idempotente: si ya existe, no vuelve a insertar nada.
 async function sembrarTecnico(pool, datos) {
   const { nombre, apellido, cedula, correo, clave } = datos;
 
   const existente = await pool.query(
-    `SELECT u.id
-       FROM usuario u
-       LEFT JOIN cuenta c ON c.usuario_id = u.id
-      WHERE c.cuenta = $1 OR u.cedula = $2`,
+    "SELECT id FROM usuario WHERE correo = $1 OR cedula = $2",
     [correo, cedula]
   );
   if (existente.rowCount > 0) {
     return { creado: false, usuarioId: existente.rows[0].id };
   }
 
-  const hash = await bcrypt.hash(clave, COSTO_BCRYPT);
-  const cliente = await pool.connect();
-
-  try {
-    await cliente.query("BEGIN");
-    const { rows } = await cliente.query(
-      `INSERT INTO usuario (nombre, apellido, cedula, correo)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id`,
-      [nombre, apellido, cedula, correo]
-    );
-    const usuarioId = rows[0].id;
-
-    await cliente.query(
-      "INSERT INTO tecnico_docente (usuario_id) VALUES ($1)",
-      [usuarioId]
-    );
-    await cliente.query(
-      "INSERT INTO cuenta (usuario_id, cuenta, clave) VALUES ($1, $2, $3)",
-      [usuarioId, correo, hash]
-    );
-
-    await cliente.query("COMMIT");
-    return { creado: true, usuarioId };
-  } catch (error) {
-    await cliente.query("ROLLBACK");
-    throw error;
-  } finally {
-    cliente.release();
-  }
+  const usuarioId = await crearTecnico(pool, { nombre, apellido, cedula, correo, contrasena: clave });
+  return { creado: true, usuarioId };
 }
 
 function leerDatosDeEntorno() {

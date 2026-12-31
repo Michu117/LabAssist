@@ -1,5 +1,3 @@
-const bcrypt = require("bcrypt");
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const {
@@ -10,27 +8,38 @@ const {
 
 const hayBase = prepararEntornoPrueba();
 
+const { firmarToken, iniciarAuthDoble } = require("./utilidades/auth");
+const { crearCapturaCompletada } = require("./utilidades/captura");
 const app = hayBase ? require("../src/app") : null;
 const { cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
+const { sembrarTecnico } = require("../src/database/seed-tecnico");
 
-const registroValido = {
+const semillaTecnico = {
+  nombre: "Tecnico",
+  apellido: "Docente",
+  cedula: "1100000007",
+  correo: "tecnico@unl.edu.ec",
+  clave: "Tecnico123",
+};
+
+const datosValidos = {
   nombre: "Ana",
   apellido: "Pérez",
   cedula: "0100000009",
   correo: "ana.perez@unl.edu.ec",
-  contrasena: "Segura123",
-  confirmar_contrasena: "Segura123",
   carrera: "Computación",
   ciclo: "2026-1",
 };
 
-const mensajeCredenciales = "Credenciales de acceso inválidas";
-
-(hayBase ? describe : describe.skip)("Registro e inicio de sesión", () => {
+(hayBase ? describe : describe.skip)("Registro de estudiantes", () => {
   let pool;
+  let auth;
+  let idTecnico;
+  let registroValido;
 
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     pool = crearPoolPrueba();
     await reiniciarEsquema(pool);
     await ejecutarMigraciones(pool);
@@ -38,18 +47,27 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
 
   beforeEach(async () => {
     await pool.query("TRUNCATE usuario CASCADE");
+    auth.cuentas.clear();
+    auth.fallar = null;
+    idTecnico = (await sembrarTecnico(pool, semillaTecnico)).usuarioId;
+    registroValido = { ...datosValidos, captura_id: await crearCapturaCompletada(pool, idTecnico) };
   });
+
+  const registrar = (datos, token = firmarToken(idTecnico)) => {
+    const peticion = request(app).post("/api/v1/auth/registro");
+    if (token) peticion.set("Authorization", `Bearer ${token}`);
+    return peticion.send(datos);
+  };
 
   afterAll(async () => {
     await pool.end();
     await cerrarPool();
+    await auth.cerrar();
   });
 
   describe("POST /api/v1/auth/registro", () => {
-    it("registra un estudiante con 201 y guarda la contraseña como hash", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send(registroValido);
+    it("registra un estudiante con 201 y crea su cuenta temporal", async () => {
+      const res = await registrar(registroValido);
 
       expect(res.status).toBe(201);
       expect(res.body.ok).toBe(true);
@@ -64,34 +82,50 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
       });
       expect(res.body.data.usuario.id).toBeDefined();
 
-      const { rows } = await pool.query(
-        "SELECT clave FROM cuenta WHERE cuenta = $1",
-        [registroValido.correo]
-      );
-      expect(rows).toHaveLength(1);
-      expect(rows[0].clave).toMatch(/^\$2[aby]\$\d\d\$/);
-      expect(await bcrypt.compare(registroValido.contrasena, rows[0].clave)).toBe(
-        true
-      );
+      expect(res.body.data.usuario.contrasena_temporal).toBe("temporal-de-prueba");
+      expect(auth.cuentas.get(res.body.data.usuario.id)).toMatchObject({
+        correo: "ana.perez@unl.edu.ec",
+        tipo: "ESTUDIANTE",
+      });
     });
 
-    it("no devuelve clave, huella ni confirmar_contrasena", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send(registroValido);
+    it("exige un Técnico Docente", async () => {
+      expect((await registrar(registroValido, null)).status).toBe(401);
+      const { id } = (await registrar(registroValido)).body.data.usuario;
+      expect((await registrar(registroValido, firmarToken(id))).status).toBe(403);
+    });
+
+    it("consume la captura una sola vez y solo para quien la inició", async () => {
+      expect((await registrar({ ...registroValido, captura_id: "f".repeat(64) })).body.error.codigo)
+        .toBe("CAPTURA_INVALIDA");
+      expect((await registrar(registroValido)).status).toBe(201);
+      const otra = { ...registroValido, cedula: "1710000009", correo: "otra.persona@unl.edu.ec" };
+      expect((await registrar(otra)).body.error.codigo).toBe("CAPTURA_INVALIDA");
+    });
+
+    it("conserva la captura si auth no responde y permite reintentar", async () => {
+      const error = jest.spyOn(console, "error").mockImplementation(() => {});
+      auth.fallar = "despues";
+      expect((await registrar(registroValido)).status).toBe(503);
+      expect(auth.cuentas.size).toBe(1);
+
+      auth.fallar = null;
+      expect((await registrar(registroValido)).status).toBe(201);
+      error.mockRestore();
+    });
+
+    it("no devuelve clave ni huella", async () => {
+      const res = await registrar(registroValido);
 
       const cuerpo = JSON.stringify(res.body);
       expect(cuerpo).not.toContain("clave");
       expect(cuerpo).not.toContain("huella");
-      expect(cuerpo).not.toContain("confirmar_contrasena");
     });
 
     it("rechaza la cédula duplicada con 409", async () => {
-      await request(app).post("/api/v1/auth/registro").send(registroValido);
+      await registrar(registroValido);
 
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, correo: "otra.persona@unl.edu.ec" });
+      const res = await registrar({ ...registroValido, correo: "otra.persona@unl.edu.ec" });
 
       expect(res.status).toBe(409);
       expect(res.body.ok).toBe(false);
@@ -99,11 +133,9 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
     });
 
     it("rechaza el correo duplicado con 409", async () => {
-      await request(app).post("/api/v1/auth/registro").send(registroValido);
+      await registrar(registroValido);
 
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, cedula: "1710000009" });
+      const res = await registrar({ ...registroValido, cedula: "1710000009" });
 
       expect(res.status).toBe(409);
       expect(res.body.ok).toBe(false);
@@ -111,9 +143,7 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
     });
 
     it("rechaza una cédula que no tiene 10 dígitos con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, cedula: "010000000" });
+      const res = await registrar({ ...registroValido, cedula: "010000000" });
 
       expect(res.status).toBe(400);
       expect(res.body.error.codigo).toBe("VALIDACION");
@@ -123,18 +153,14 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
     });
 
     it("rechaza una cédula de 11 dígitos con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, cedula: "01000000099" });
+      const res = await registrar({ ...registroValido, cedula: "01000000099" });
 
       expect(res.status).toBe(400);
       expect(res.body.error.codigo).toBe("VALIDACION");
     });
 
     it("rechaza un correo que no termina en @unl.edu.ec con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, correo: "ana@gmail.com" });
+      const res = await registrar({ ...registroValido, correo: "ana@gmail.com" });
 
       expect(res.status).toBe(400);
       expect(res.body.error.detalles.some((d) => d.campo === "correo")).toBe(
@@ -142,115 +168,8 @@ const mensajeCredenciales = "Credenciales de acceso inválidas";
       );
     });
 
-    it("rechaza una contraseña menor a 8 caracteres con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, contrasena: "corta12", confirmar_contrasena: "corta12" });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error.detalles.some((d) => d.campo === "contrasena")).toBe(
-        true
-      );
-    });
-
-    it("rechaza contraseñas que no coinciden con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, confirmar_contrasena: "Distinta123" });
-
-      expect(res.status).toBe(400);
-      expect(
-        res.body.error.detalles.some((d) => d.campo === "confirmar_contrasena")
-      ).toBe(true);
-    });
-
-    it("rechaza campos fuera del UML como huella o rol con 400", async () => {
-      const res = await request(app)
-        .post("/api/v1/auth/registro")
-        .send({ ...registroValido, huella: "x", rol: "ADMIN" });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error.codigo).toBe("VALIDACION");
-    });
-  });
-
-  describe("POST /api/v1/auth/login", () => {
-    beforeEach(async () => {
-      await request(app).post("/api/v1/auth/registro").send(registroValido);
-    });
-
-    it("inicia sesión con 200, devuelve el token y el usuario", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: "ANA.PEREZ@UNL.EDU.EC",
-        contrasena: registroValido.contrasena,
-      });
-
-      expect(res.status).toBe(200);
-      expect(res.body.ok).toBe(true);
-      expect(typeof res.body.data.token).toBe("string");
-      expect(res.body.data.usuario).toEqual({
-        id: expect.any(Number),
-        nombre: "Ana",
-        apellido: "Pérez",
-        correo: "ana.perez@unl.edu.ec",
-        tipo: "ESTUDIANTE",
-      });
-      expect(JSON.stringify(res.body)).not.toContain("clave");
-      expect(JSON.stringify(res.body)).not.toContain("huella");
-    });
-
-    it("genera un JWT con solo sub, iat y exp", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: registroValido.correo,
-        contrasena: registroValido.contrasena,
-      });
-
-      const payload = jwt.verify(res.body.data.token, process.env.JWT_SECRET);
-      expect(Object.keys(payload).sort()).toEqual(["exp", "iat", "sub"]);
-      expect(payload.sub).toBe(String(res.body.data.usuario.id));
-    });
-
-    it("responde 401 con el mensaje exacto si la contraseña es incorrecta", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: registroValido.correo,
-        contrasena: "incorrecta123",
-      });
-
-      expect(res.status).toBe(401);
-      expect(res.body).toEqual({
-        ok: false,
-        error: {
-          codigo: "CREDENCIALES",
-          mensaje: mensajeCredenciales,
-          detalles: [],
-        },
-      });
-    });
-
-    it("responde 401 con el mensaje exacto si el correo no está registrado", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: "nadie@unl.edu.ec",
-        contrasena: "Segura123",
-      });
-
-      expect(res.status).toBe(401);
-      expect(res.body.error.mensaje).toBe(mensajeCredenciales);
-    });
-
-    it("responde 400 si el correo tiene un formato inválido", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: "no-es-correo",
-        contrasena: "Segura123",
-      });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error.codigo).toBe("VALIDACION");
-    });
-
-    it("responde 400 si falta la contraseña", async () => {
-      const res = await request(app).post("/api/v1/auth/login").send({
-        correo: registroValido.correo,
-      });
+    it("rechaza campos fuera del UML como huella, rol o contrasena con 400", async () => {
+      const res = await registrar({ ...registroValido, huella: "x", rol: "ADMIN", contrasena: "Segura123" });
 
       expect(res.status).toBe(400);
       expect(res.body.error.codigo).toBe("VALIDACION");

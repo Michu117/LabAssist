@@ -8,6 +8,8 @@ const {
 
 const hayBase = prepararEntornoPrueba();
 
+const { exigirCambio, firmarToken, iniciarAuthDoble } = require("./utilidades/auth");
+const { crearCapturaCompletada } = require("./utilidades/captura");
 const app = hayBase ? require("../src/app") : null;
 const { cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -18,8 +20,6 @@ const registroEstudiante = {
   apellido: "Pérez",
   cedula: "0100000009",
   correo: "ana.perez@unl.edu.ec",
-  contrasena: "Segura123",
-  confirmar_contrasena: "Segura123",
   carrera: "Computación",
   ciclo: "2026-1",
 };
@@ -34,34 +34,32 @@ const semillaTecnico = {
 
 (hayBase ? describe : describe.skip)("Perfil propio", () => {
   let pool;
+  let auth;
   let tokenEstudiante;
   let tokenTecnico;
-
-  const autenticarComo = async (correo, contrasena) => {
-    const res = await request(app)
-      .post("/api/v1/auth/login")
-      .send({ correo, contrasena });
-    return res.body.data.token;
-  };
+  let idTecnico;
+  let idEstudiante;
 
   beforeAll(async () => {
+    auth = await iniciarAuthDoble();
     pool = crearPoolPrueba();
     await reiniciarEsquema(pool);
     await ejecutarMigraciones(pool);
 
-    await request(app).post("/api/v1/auth/registro").send(registroEstudiante);
-    tokenEstudiante = await autenticarComo(
-      registroEstudiante.correo,
-      registroEstudiante.contrasena
-    );
-
-    await sembrarTecnico(pool, semillaTecnico);
-    tokenTecnico = await autenticarComo(semillaTecnico.correo, semillaTecnico.clave);
+    idTecnico = (await sembrarTecnico(pool, semillaTecnico)).usuarioId;
+    tokenTecnico = firmarToken(idTecnico);
+    const registro = await request(app)
+      .post("/api/v1/auth/registro")
+      .set("Authorization", `Bearer ${tokenTecnico}`)
+      .send({ ...registroEstudiante, captura_id: await crearCapturaCompletada(pool, idTecnico) });
+    idEstudiante = registro.body.data.usuario.id;
+    tokenEstudiante = firmarToken(idEstudiante);
   });
 
   afterAll(async () => {
     await pool.end();
     await cerrarPool();
+    await auth.cerrar();
   });
 
   describe("GET /api/v1/usuarios/me", () => {
@@ -154,56 +152,33 @@ const semillaTecnico = {
     });
   });
 
-  describe("PATCH /api/v1/usuarios/me/contrasena", () => {
-    it("cambia la contraseña con la actual correcta y permite iniciar sesión con la nueva", async () => {
-      const res = await request(app)
-        .patch("/api/v1/usuarios/me/contrasena")
-        .set("Authorization", `Bearer ${tokenEstudiante}`)
-        .send({
-          contrasena_actual: "Segura123",
-          contrasena: "NuevaClave123",
-          confirmar_contrasena: "NuevaClave123",
-        });
+  describe("GET /api/v1/usuarios/me/sesion", () => {
+    it("devuelve la identidad aunque falte cambiar la contraseña", async () => {
+      exigirCambio(idTecnico);
+      const pendiente = firmarToken(idTecnico);
 
-      expect(res.status).toBe(200);
+      const sesion = await request(app)
+        .get("/api/v1/usuarios/me/sesion")
+        .set("Authorization", `Bearer ${pendiente}`);
+      expect(sesion.status).toBe(200);
+      expect(sesion.body.data.usuario).toEqual({
+        id: idTecnico,
+        nombre: "Tecnico",
+        apellido: "Docente",
+        correo: "tecnico@unl.edu.ec",
+        tipo: "TECNICO_DOCENTE",
+        debe_cambiar_contrasena: true,
+      });
 
-      const nuevaSesion = await request(app)
-        .post("/api/v1/auth/login")
-        .send({ correo: registroEstudiante.correo, contrasena: "NuevaClave123" });
-      expect(nuevaSesion.status).toBe(200);
-
-      const viejaSesion = await request(app)
-        .post("/api/v1/auth/login")
-        .send({ correo: registroEstudiante.correo, contrasena: "Segura123" });
-      expect(viejaSesion.status).toBe(401);
+      const perfil = await request(app)
+        .get("/api/v1/usuarios/me")
+        .set("Authorization", `Bearer ${pendiente}`);
+      expect(perfil.status).toBe(403);
+      expect(perfil.body.error.codigo).toBe("CAMBIO_CONTRASENA_OBLIGATORIO");
     });
 
-    it("responde 401 con la contraseña actual incorrecta", async () => {
-      const res = await request(app)
-        .patch("/api/v1/usuarios/me/contrasena")
-        .set("Authorization", `Bearer ${tokenEstudiante}`)
-        .send({
-          contrasena_actual: "Incorrecta123",
-          contrasena: "OtraClave123",
-          confirmar_contrasena: "OtraClave123",
-        });
-
-      expect(res.status).toBe(401);
-      expect(res.body.error.mensaje).toBe("La contraseña actual es incorrecta");
-    });
-
-    it("rechaza contraseñas nuevas que no coinciden con 400", async () => {
-      const res = await request(app)
-        .patch("/api/v1/usuarios/me/contrasena")
-        .set("Authorization", `Bearer ${tokenEstudiante}`)
-        .send({
-          contrasena_actual: "NuevaClave123",
-          contrasena: "FinalClave123",
-          confirmar_contrasena: "Distinta123",
-        });
-
-      expect(res.status).toBe(400);
-      expect(res.body.error.codigo).toBe("VALIDACION");
+    it("responde 401 sin token", async () => {
+      expect((await request(app).get("/api/v1/usuarios/me/sesion")).status).toBe(401);
     });
   });
 });

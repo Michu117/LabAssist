@@ -2,6 +2,7 @@
 
 const referenciaBiometrica = require("../../services/biometria.referencia");
 const biometria = require("../biometria/biometria.repository");
+const auth = require("../../services/auth.cliente");
 
 async function buscarPorCedula(pool, cedula) {
   const { rows } = await pool.query(
@@ -19,42 +20,9 @@ async function buscarPorCorreo(pool, correo) {
   return rows[0] || null;
 }
 
-async function buscarCuentaPorCorreo(pool, correo) {
-  const { rows } = await pool.query(
-    `SELECT usuario_id, clave
-       FROM cuenta
-      WHERE cuenta = $1`,
-    [correo]
-  );
-  return rows[0] || null;
-}
-
-// El tipo de usuario se deriva de la tabla en la que existe, no de una
-// columna rol.
-async function buscarUsuarioPorId(pool, id) {
-  const { rows } = await pool.query(
-    `SELECT u.id,
-            u.nombre,
-            u.apellido,
-            u.cedula,
-             u.correo,
-             c.debe_cambiar_contrasena,
-            CASE
-              WHEN e.usuario_id IS NOT NULL THEN 'ESTUDIANTE'
-              WHEN t.usuario_id IS NOT NULL THEN 'TECNICO_DOCENTE'
-            END AS tipo
-       FROM usuario u
-       LEFT JOIN cuenta c ON c.usuario_id = u.id
-       LEFT JOIN estudiante e ON e.usuario_id = u.id
-       LEFT JOIN tecnico_docente t ON t.usuario_id = u.id
-      WHERE u.id = $1`,
-    [id]
-  );
-  return rows[0] || null;
-}
-
-// Crea al estudiante, su cuenta temporal y su huella en una sola transacción.
-async function crearEstudiante(pool, datos, hashClave, captura) {
+// Crea al estudiante y su huella en una transacción que solo se confirma si el
+// servicio de autenticación acepta su cuenta temporal.
+async function crearEstudiante(pool, datos, captura) {
   const { nombre, apellido, cedula, correo, carrera, ciclo } = datos;
   const cliente = await pool.connect();
 
@@ -92,11 +60,6 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
        SELECT $1, $2, $3, ciclo_creado.id FROM ciclo_creado`,
       [usuarioId, carrera, ciclo]
     );
-    await cliente.query(
-      `INSERT INTO cuenta (usuario_id, cuenta, clave, debe_cambiar_contrasena)
-       VALUES ($1, $2, $3, TRUE)`,
-      [usuarioId, correo, hashClave]
-    );
 
     const { asociacion_mac, asociacion_version } = referenciaBiometrica.firmarAsociacion({
       usuario_id: usuarioId,
@@ -119,100 +82,12 @@ async function crearEstudiante(pool, datos, hashClave, captura) {
       asociacion_version,
       version: 1,
     });
-    await cliente.query("COMMIT");
-    return usuarioId;
-  } catch (error) {
-    await cliente.query("ROLLBACK");
-    throw error;
-  } finally {
-    cliente.release();
-  }
-}
-
-async function guardarTokenRecuperacion(pool, usuarioId, tokenHash) {
-  const cliente = await pool.connect();
-
-  try {
-    await cliente.query("BEGIN");
-
-    await cliente.query(
-      `DELETE FROM recuperacion_contrasena
-       WHERE usuario_id = $1`,
-      [usuarioId]
+    const cuenta = await auth.confirmarCon(
+      cliente,
+      () => auth.crearCuenta({ usuario_id: usuarioId, correo, tipo: "ESTUDIANTE" }),
+      () => auth.deshacerCuenta(usuarioId)
     );
-
-    await cliente.query(
-      `INSERT INTO recuperacion_contrasena
-       (usuario_id, token_hash, fecha_expiracion)
-       VALUES ($1, $2, NOW() + INTERVAL '15 minutes')`,
-      [usuarioId, tokenHash]
-    );
-
-    await cliente.query("COMMIT");
-  } catch (error) {
-    await cliente.query("ROLLBACK");
-    throw error;
-  } finally {
-    cliente.release();
-  }
-}
-
-async function buscarTokenRecuperacion(pool, tokenHash) {
-  const { rows } = await pool.query(
-    `SELECT usuario_id
-     FROM recuperacion_contrasena
-     WHERE token_hash = $1
-       AND fecha_expiracion > NOW()
-       AND fecha_utilizacion IS NULL`,
-    [tokenHash]
-  );
-
-  return rows[0] || null;
-}
-
-async function actualizarContrasenaConToken(pool, tokenHash, hashClave) {
-  const cliente = await pool.connect();
-
-  try {
-    await cliente.query("BEGIN");
-
-    const { rows } = await cliente.query(
-      `UPDATE recuperacion_contrasena
-       SET fecha_utilizacion = NOW()
-       WHERE token_hash = $1
-         AND fecha_expiracion > NOW()
-         AND fecha_utilizacion IS NULL
-       RETURNING usuario_id`,
-      [tokenHash]
-    );
-
-    if (rows.length === 0) {
-      await cliente.query("ROLLBACK");
-      return false;
-    }
-
-    const usuarioId = rows[0].usuario_id;
-
-    const resultado = await cliente.query(
-      `UPDATE cuenta
-       SET clave = $1
-       WHERE usuario_id = $2`,
-      [hashClave, usuarioId]
-    );
-
-    if (resultado.rowCount !== 1) {
-      throw new Error("No se encontró la cuenta asociada");
-    }
-
-    await cliente.query(
-      `DELETE FROM recuperacion_contrasena
-       WHERE usuario_id = $1
-         AND fecha_utilizacion IS NULL`,
-      [usuarioId]
-    );
-
-    await cliente.query("COMMIT");
-    return true;
+    return { usuarioId, contrasenaTemporal: cuenta.contrasena_temporal };
   } catch (error) {
     await cliente.query("ROLLBACK");
     throw error;
@@ -224,10 +99,5 @@ async function actualizarContrasenaConToken(pool, tokenHash, hashClave) {
 module.exports = {
   buscarPorCedula,
   buscarPorCorreo,
-  buscarCuentaPorCorreo,
-  buscarUsuarioPorId,
   crearEstudiante,
-  guardarTokenRecuperacion,
-  buscarTokenRecuperacion,
-  actualizarContrasenaConToken,
 };

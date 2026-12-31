@@ -13,7 +13,7 @@ servers:
 tags:
   - name: Salud
   - name: Autenticación
-    description: Registro e inicio de sesión (públicos)
+    description: Registro de estudiantes. El inicio de sesión está en openapi-auth.yaml
   - name: Perfil
     description: Consulta y edición del perfil propio
   - name: Usuarios
@@ -320,43 +320,7 @@ paths:
         "500":
           $ref: "#/components/responses/Interno"
         "503":
-          description: Claves HMAC biométricas no configuradas
-
-  /auth/login:
-    post:
-      tags: [Autenticación]
-      summary: Iniciar sesión con correo institucional y contraseña
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/LoginEntrada"
-      responses:
-        "200":
-          description: Sesión iniciada; el cierre se hace en el frontend eliminando el token
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/Exito"
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        required: [token, usuario]
-                        properties:
-                          token:
-                            type: string
-                            description: JWT que solo contiene `sub` y la expiración
-                          usuario:
-                            $ref: "#/components/schemas/UsuarioResumen"
-        "400":
-          $ref: "#/components/responses/Validacion"
-        "401":
-          $ref: "#/components/responses/Credenciales"
-        "500":
-          $ref: "#/components/responses/Interno"
+          description: Claves HMAC biométricas no configuradas o servicio de autenticación no disponible
 
   /usuarios/me:
     get:
@@ -423,35 +387,32 @@ paths:
         "500":
           $ref: "#/components/responses/Interno"
 
-  /usuarios/me/contrasena:
-    patch:
+  /usuarios/me/sesion:
+    get:
       tags: [Perfil]
-      summary: Cambiar la contraseña propia
+      summary: Identidad del usuario del token
+      description: >
+        El frontend la consulta tras iniciar sesión en el servicio de autenticación.
+        También responde si falta cambiar la contraseña temporal.
       security:
         - bearerAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CambiarContrasenaEntrada"
       responses:
         "200":
-          description: Contraseña actualizada
+          description: Usuario autenticado
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Exito"
-        "400":
-          $ref: "#/components/responses/Validacion"
+                allOf:
+                  - $ref: "#/components/schemas/Exito"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          usuario:
+                            $ref: "#/components/schemas/UsuarioResumen"
         "401":
-          description: Token ausente o inválido, o contraseña actual incorrecta
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Error"
-        "500":
-          $ref: "#/components/responses/Interno"
+          $ref: "#/components/responses/NoAutorizado"
 
   /usuarios:
     get:
@@ -1653,7 +1614,7 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: "Token devuelto por `POST /auth/login`. Encabezado: `Authorization: Bearer <token>`"
+      description: "JWT RS256 emitido por el servicio de autenticación (`POST /auth/login`). Encabezado: `Authorization: Bearer <token>`"
 
   parameters:
     ParamId:
@@ -2153,20 +2114,6 @@ components:
           type: string
           pattern: "^[a-f0-9]{64}$"
 
-    LoginEntrada:
-      type: object
-      additionalProperties: false
-      required: [correo, contrasena]
-      properties:
-        correo:
-          type: string
-          format: email
-          example: ana.perez@unl.edu.ec
-        contrasena:
-          type: string
-          minLength: 8
-          maxLength: 72
-
     EditarPerfilEntrada:
       type: object
       additionalProperties: false
@@ -2186,24 +2133,6 @@ components:
           type: string
           maxLength: 20
           description: Solo si el usuario es estudiante
-
-    CambiarContrasenaEntrada:
-      type: object
-      additionalProperties: false
-      required: [contrasena_actual, contrasena, confirmar_contrasena]
-      properties:
-        contrasena_actual:
-          type: string
-          minLength: 8
-          maxLength: 72
-        contrasena:
-          type: string
-          minLength: 8
-          maxLength: 72
-        confirmar_contrasena:
-          type: string
-          minLength: 8
-          maxLength: 72
 
     CrearTecnicoEntrada:
       type: object

@@ -1,6 +1,5 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const jwt = require("jsonwebtoken");
 const request = require("supertest");
 
 const urlPrueba = process.env.SESIONES_TEST_DATABASE_URL;
@@ -12,9 +11,9 @@ if (urlPrueba) {
     throw new Error("SESIONES_TEST_DATABASE_URL exige una base local dedicada labassist_sesiones_test");
   }
   process.env.DATABASE_URL = urlPrueba;
-  process.env.JWT_SECRET = "sesiones-pruebas-aisladas";
 }
 
+const { firmarToken } = require("./utilidades/auth");
 const app = require("../src/app");
 const { obtenerPool, cerrarPool } = require("../src/database/pool");
 const { ejecutarMigraciones } = require("../src/database/migrate");
@@ -29,7 +28,7 @@ const base = "/api/v1";
   let historica;
 
   function auth(peticion, actor) {
-    return peticion.auth(jwt.sign({ sub: String(actor) }, process.env.JWT_SECRET), { type: "bearer" });
+    return peticion.auth(firmarToken(actor), { type: "bearer" });
   }
 
   async function actor(numero, esTecnico) {
@@ -38,6 +37,7 @@ const base = "/api/v1";
       "INSERT INTO usuario (nombre, apellido, cedula, correo) VALUES ('Sesiones', 'Prueba', $1, $2) RETURNING id",
       [String(numero).padStart(10, "0"), correo]
     );
+    // La base parte de una versión anterior, en la que la reserva exigía cuenta local.
     await pool.query("INSERT INTO cuenta (usuario_id, cuenta, clave) VALUES ($1, $2, 'fixture')", [id, correo]);
     await pool.query(esTecnico
       ? "INSERT INTO tecnico_docente VALUES ($1)"
@@ -111,6 +111,7 @@ const base = "/api/v1";
       "012_mmr03_academico.sql",
       "013_mmr03_paralelo_codigo_asignatura.sql",
       "015_hu07_esquema_aditivo.sql",
+      "016_reserva_sin_cuenta.sql",
     ]);
   });
 

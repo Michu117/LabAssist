@@ -1,5 +1,3 @@
-const bcrypt = require("bcrypt");
-
 const ErrorApi = require("../../errores");
 const { obtenerPool } = require("../../database/pool");
 const {
@@ -7,8 +5,6 @@ const {
   buscarPorCorreo,
 } = require("../auth/auth.repository");
 const repositorio = require("./usuarios.repository");
-
-const COSTO_BCRYPT = 10;
 
 function aPerfilPublico(usuario) {
   const publico = {
@@ -67,18 +63,6 @@ async function editarPerfil(id, datos) {
   return aPerfilPublico(actualizado);
 }
 
-async function cambiarContrasena(id, datos) {
-  const pool = obtenerPool();
-
-  const cuenta = await repositorio.buscarCuentaPorUsuario(pool, id);
-  if (!cuenta || !(await bcrypt.compare(datos.contrasena_actual, cuenta.clave))) {
-    throw new ErrorApi(401, "CREDENCIALES", "La contraseña actual es incorrecta");
-  }
-
-  const hash = await bcrypt.hash(datos.contrasena, COSTO_BCRYPT);
-  await repositorio.actualizarClave(pool, id, hash);
-}
-
 async function listarUsuarios(filtros) {
   const pool = obtenerPool();
   const { pagina, limite, tipo, busqueda } = filtros;
@@ -111,14 +95,11 @@ async function crearTecnico(datos) {
     throw new ErrorApi(409, "CONFLICTO", "El correo ya está registrado");
   }
 
-  const hash = await bcrypt.hash(contrasena, COSTO_BCRYPT);
-
   let id;
   try {
     id = await repositorio.crearTecnico(
       pool,
-      { nombre, apellido, cedula, correo },
-      hash
+      { nombre, apellido, cedula, correo, contrasena }
     );
   } catch (error) {
     if (error.code === "23505") {
@@ -179,7 +160,7 @@ async function editarUsuario(id, datos) {
     correo: actualizado.correo,
     carrera: esEstudiante ? actualizado.carrera : undefined,
     ciclo: esEstudiante ? actualizado.ciclo : undefined,
-  });
+  }, actual.correo);
 
   return aPerfilPublico(actualizado);
 }
@@ -201,7 +182,6 @@ async function eliminarUsuario(idPropio, idObjetivo) {
 module.exports = {
   obtenerPerfil,
   editarPerfil,
-  cambiarContrasena,
   listarUsuarios,
   crearTecnico,
   editarUsuario,

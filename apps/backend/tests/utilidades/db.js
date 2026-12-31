@@ -24,14 +24,11 @@ function crearPoolPrueba() {
 }
 
 // Prepara el entorno de las pruebas de API: apunta la aplicación a la base de
-// pruebas y define un secreto JWT. Devuelve false si no hay base configurada.
+// pruebas. Devuelve false si no hay base configurada.
 function prepararEntornoPrueba() {
   if (!requiereBasePrueba()) return false;
 
   process.env.DATABASE_URL = urlPrueba;
-  if (!process.env.JWT_SECRET) {
-    process.env.JWT_SECRET = "secreto_de_pruebas";
-  }
   return true;
 }
 

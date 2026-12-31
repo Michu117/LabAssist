@@ -1,13 +1,9 @@
 const { z } = require("zod");
 
-const {
-  esquemaCorreo,
-  esquemaCedula,
-  esquemaContrasena,
-} = require("../../validaciones");
+const { esquemaCorreo, esquemaCedula } = require("../../validaciones");
 
 // HU-02: registro de estudiante con una captura biométrica activada por un
-// Técnico Docente. La contraseña la genera el servidor.
+// Técnico Docente. La contraseña temporal la genera el servicio de autenticación.
 const esquemaRegistro = z
   .object({
     nombre: z
@@ -38,39 +34,4 @@ const esquemaRegistro = z
   })
   .strict();
 
-const esquemaSolicitarRecuperacion = z
-  .object({
-    correo: esquemaCorreo,
-  })
-  .strict();
-
-const esquemaRestablecerContrasena = z
-  .object({
-    token: z.string().regex(/^[a-f0-9]{64}$/, "Token inválido"),
-    contrasena: esquemaContrasena,
-    confirmar_contrasena: esquemaContrasena,
-  })
-  .strict()
-  .refine(
-    (datos) => datos.contrasena === datos.confirmar_contrasena,
-    {
-      message: "Las contraseñas no coinciden",
-      path: ["confirmar_contrasena"],
-    }
-  );  
-
-  // HU-01: inicio de sesión con correo institucional y contraseña.
-const esquemaLogin = z
-  .object({
-    correo: esquemaCorreo,
-    contrasena: esquemaContrasena,
-  })
-  .strict();
-
-
-module.exports = {
-  esquemaRegistro,
-  esquemaLogin,
-  esquemaSolicitarRecuperacion,
-  esquemaRestablecerContrasena,
-};
+module.exports = { esquemaRegistro };

@@ -1,36 +1,12 @@
-const jwt = require("jsonwebtoken");
-
-const config = require("../config");
 const ErrorApi = require("../errores");
-const { obtenerPool } = require("../database/pool");
-const { buscarUsuarioPorId } = require("../modules/auth/auth.repository");
+const { usuarioDelToken } = require("../services/token.service");
 
-// Verifica el JWT y consulta en la base de datos que el usuario exista y su
-// tipo; así, un usuario eliminado pierde el acceso de inmediato.
 async function autenticar(req, res, next) {
   const [esquema, token] = (req.headers.authorization || "").split(" ");
-
-  if (esquema !== "Bearer" || !token) {
-    return next(
-      new ErrorApi(401, "AUTENTICACION", "Se requiere un token de acceso válido")
-    );
-  }
-
-  let payload;
   try {
-    payload = jwt.verify(token, config.jwtSecret);
-  } catch {
-    return next(
-      new ErrorApi(401, "AUTENTICACION", "Se requiere un token de acceso válido")
-    );
-  }
-
-  try {
-    const usuario = await buscarUsuarioPorId(obtenerPool(), Number(payload.sub));
+    const usuario = esquema === "Bearer" && token ? await usuarioDelToken(token) : null;
     if (!usuario) {
-      return next(
-        new ErrorApi(401, "AUTENTICACION", "Se requiere un token de acceso válido")
-      );
+      throw new ErrorApi(401, "AUTENTICACION", "Se requiere un token de acceso válido");
     }
     req.usuario = usuario;
     return next();

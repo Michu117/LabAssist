@@ -1,0 +1,224 @@
+openapi: 3.0.3
+info:
+  title: Autenticación de LabAssist
+  description: >
+    Servicio independiente que guarda las credenciales y emite los tokens. La API
+    interna `/interno/v1/cuentas` es solo para el backend y exige AUTH_INTERNAL_KEY.
+  version: 0.1.0
+
+servers:
+  - url: http://localhost:3001
+
+paths:
+  /api/v1/salud:
+    get:
+      summary: Estado del servicio
+      responses:
+        "200": { description: En funcionamiento }
+
+  /api/v1/auth/login:
+    post:
+      summary: Iniciar sesión con correo institucional y contraseña
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [correo, contrasena]
+              properties:
+                correo: { $ref: "#/components/schemas/Correo" }
+                contrasena: { $ref: "#/components/schemas/Contrasena" }
+      responses:
+        "200":
+          description: Token emitido
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [token, usuario]
+                    properties:
+                      token: { type: string, description: JWT RS256 }
+                      usuario:
+                        type: object
+                        properties:
+                          id: { type: integer }
+                          correo: { type: string }
+                          tipo: { $ref: "#/components/schemas/Tipo" }
+                          debe_cambiar_contrasena: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403":
+          description: "`LOGIN_ESTUDIANTE_NO_DISPONIBLE`: los estudiantes entran con huella"
+        "429": { $ref: "#/components/responses/Limite" }
+
+  /api/v1/auth/contrasena:
+    patch:
+      summary: Cambiar la contraseña propia
+      description: Devuelve un token nuevo que reemplaza al anterior.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contrasena_actual, contrasena, confirmar_contrasena]
+              properties:
+                contrasena_actual: { $ref: "#/components/schemas/Contrasena" }
+                contrasena: { $ref: "#/components/schemas/Contrasena" }
+                confirmar_contrasena: { $ref: "#/components/schemas/Contrasena" }
+      responses:
+        "200":
+          description: Contraseña actualizada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [token]
+                    properties:
+                      token: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Limite" }
+
+  /api/v1/auth/forgot-password:
+    post:
+      summary: Solicitar un enlace de recuperación por correo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [correo]
+              properties:
+                correo: { $ref: "#/components/schemas/Correo" }
+      responses:
+        "200": { description: Mismo mensaje exista o no el correo }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Limite" }
+
+  /api/v1/auth/reset-password:
+    post:
+      summary: Restablecer la contraseña con el token del enlace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, contrasena, confirmar_contrasena]
+              properties:
+                token: { type: string, pattern: "^[a-f0-9]{64}$" }
+                contrasena: { $ref: "#/components/schemas/Contrasena" }
+                confirmar_contrasena: { $ref: "#/components/schemas/Contrasena" }
+      responses:
+        "200": { description: Contraseña actualizada }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Limite" }
+
+  /interno/v1/cuentas:
+    get:
+      summary: Listar cuentas en orden de usuario_id
+      security:
+        - claveInterna: []
+      parameters:
+        - { name: desde, in: query, schema: { type: integer, minimum: 0, default: 0 }, description: Devuelve los usuario_id mayores }
+        - { name: limite, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 500 } }
+      responses:
+        "200": { description: Cuentas sin credenciales }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      summary: Crear la cuenta de un usuario
+      description: Sin `contrasena` genera una temporal, la devuelve y obliga a cambiarla.
+      security:
+        - claveInterna: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [usuario_id, correo, tipo]
+              properties:
+                usuario_id: { type: integer, minimum: 1 }
+                correo: { $ref: "#/components/schemas/Correo" }
+                tipo: { $ref: "#/components/schemas/Tipo" }
+                contrasena: { $ref: "#/components/schemas/Contrasena" }
+      responses:
+        "201": { description: "Cuenta creada; incluye `contrasena_temporal` si se generó" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /interno/v1/cuentas/{usuarioId}:
+    parameters:
+      - { name: usuarioId, in: path, required: true, schema: { type: integer, minimum: 1 } }
+    patch:
+      summary: Cambiar el correo de acceso
+      security:
+        - claveInterna: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [correo]
+              properties:
+                correo: { $ref: "#/components/schemas/Correo" }
+      responses:
+        "200": { description: Correo actualizado }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Eliminar la cuenta (idempotente)
+      security:
+        - claveInterna: []
+      responses:
+        "200": { description: La cuenta ya no existe }
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    claveInterna: { type: http, scheme: bearer, description: AUTH_INTERNAL_KEY }
+  responses:
+    Error:
+      description: Error controlado
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Limite:
+      description: "`DEMASIADOS_INTENTOS`: espera unos minutos"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Correo: { type: string, format: email, pattern: "@unl\\.edu\\.ec$" }
+    Contrasena: { type: string, minLength: 8, maxLength: 72 }
+    Tipo: { type: string, enum: [ESTUDIANTE, TECNICO_DOCENTE] }
+    Error:
+      type: object
+      properties:
+        ok: { type: boolean, enum: [false] }
+        error:
+          type: object
+          properties:
+            codigo: { type: string }
+            mensaje: { type: string }
+            detalles: { type: array, items: { type: object } }

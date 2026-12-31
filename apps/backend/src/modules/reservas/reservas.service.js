@@ -50,7 +50,7 @@ async function reservar(estudianteId, { sesionId, computadoraId }) {
   const cliente = await obtenerPool().connect();
   try {
     await cliente.query("BEGIN");
-    if (!(await repositorio.bloquearCuenta(cliente, estudianteId))) {
+    if (!(await repositorio.bloquearEstudiante(cliente, estudianteId))) {
       throw new ErrorApi(401, "AUTENTICACION", "Se requiere una cuenta válida");
     }
 

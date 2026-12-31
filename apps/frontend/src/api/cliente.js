@@ -1,6 +1,10 @@
 const URL_BASE =
   import.meta.env.VITE_API_URL || "http://localhost:3000/api/v1";
 
+// Servicio de autenticación: puede estar en otro dominio que la API.
+const URL_AUTH =
+  import.meta.env.VITE_AUTH_URL || "http://localhost:3001/api/v1";
+
 export class ErrorApi extends Error {
   constructor(status, codigo, mensaje, detalles = []) {
     super(mensaje);
@@ -22,14 +26,16 @@ function cerrarSesionLocal() {
 
 // Todas las solicitudes pasan por aquí: JSON, token en Authorization y
 // conversión del error de la API en una excepción con mensaje y detalles.
-export async function pedir(ruta, { metodo = "GET", cuerpo } = {}) {
-  const token = obtenerToken();
+export async function pedir(
+  ruta,
+  { metodo = "GET", cuerpo, base = URL_BASE, token = obtenerToken() } = {}
+) {
   const encabezados = { "Content-Type": "application/json" };
   if (token) encabezados.Authorization = `Bearer ${token}`;
 
   let respuesta;
   try {
-    respuesta = await fetch(`${URL_BASE}${ruta}`, {
+    respuesta = await fetch(`${base}${ruta}`, {
       method: metodo,
       headers: encabezados,
       body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo),
@@ -126,4 +132,9 @@ export const api = {
   post: (ruta, cuerpo) => pedir(ruta, { metodo: "POST", cuerpo }),
   patch: (ruta, cuerpo) => pedir(ruta, { metodo: "PATCH", cuerpo }),
   delete: (ruta) => pedir(ruta, { metodo: "DELETE" }),
+};
+
+export const apiAuth = {
+  post: (ruta, cuerpo) => pedir(ruta, { metodo: "POST", cuerpo, base: URL_AUTH }),
+  patch: (ruta, cuerpo) => pedir(ruta, { metodo: "PATCH", cuerpo, base: URL_AUTH }),
 };

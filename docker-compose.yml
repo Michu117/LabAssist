@@ -22,14 +22,56 @@ services:
     ports:
       - "1883:1883"
 
+  # Servicio de autenticación con su propia base. En producción puede estar en otro
+  # proveedor: solo comparte con el backend la clave pública y la clave interna.
+  auth-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${AUTH_POSTGRES_DB:-labassist_auth}
+      POSTGRES_USER: ${AUTH_POSTGRES_USER:-auth}
+      POSTGRES_PASSWORD: ${AUTH_POSTGRES_PASSWORD:?Falta AUTH_POSTGRES_PASSWORD}
+    volumes:
+      - auth_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  auth:
+    build: ./apps/auth
+    command: sh -c "npm run migrate && npm start"
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgresql://${AUTH_POSTGRES_USER:-auth}:${AUTH_POSTGRES_PASSWORD}@auth-db:5432/${AUTH_POSTGRES_DB:-labassist_auth}
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?Genera las claves con node apps/auth/src/generar-claves.js}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Falta AUTH_INTERNAL_KEY}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_REFRESH_TOKEN: ${GMAIL_REFRESH_TOKEN:-}
+      GMAIL_SENDER: ${GMAIL_SENDER:-}
+    ports:
+      - "3001:3001"
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/api/v1/salud').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   backend:
     build: ./apps/backend
     command: sh -c "npm run migrate && npm start"
     environment:
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      JWT_SECRET: ${JWT_SECRET:?Falta JWT_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?Genera las claves con node apps/auth/src/generar-claves.js}
+      AUTH_URL: ${AUTH_URL:-http://auth:3001}
+      AUTH_INTERNAL_KEY: ${AUTH_INTERNAL_KEY:?Falta AUTH_INTERNAL_KEY}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
       MQTT_URL: mqtt://mqtt:1883
       MQTT_USERNAME: ${MQTT_USERNAME:-}
@@ -38,10 +80,6 @@ services:
       BIOMETRIA_CLAVES_JSON: ${BIOMETRIA_CLAVES_JSON:-}
       BIOMETRIA_HMAC_PLANTILLA: ${BIOMETRIA_HMAC_PLANTILLA:-}
       BIOMETRIA_HMAC_ASOCIACION: ${BIOMETRIA_HMAC_ASOCIACION:-}
-      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
-      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
-      GMAIL_REFRESH_TOKEN: ${GMAIL_REFRESH_TOKEN:-}
-      GMAIL_SENDER: ${GMAIL_SENDER:-}
       SEED_TECNICO_NOMBRE: ${SEED_TECNICO_NOMBRE:-}
       SEED_TECNICO_APELLIDO: ${SEED_TECNICO_APELLIDO:-}
       SEED_TECNICO_CEDULA: ${SEED_TECNICO_CEDULA:-}
@@ -54,16 +92,20 @@ services:
         condition: service_healthy
       mqtt:
         condition: service_started
+      auth:
+        condition: service_healthy
 
   frontend:
     build:
       context: ./apps/frontend
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:3000/api/v1}
+        VITE_AUTH_URL: ${VITE_AUTH_URL:-http://localhost:3001/api/v1}
     ports:
       - "5173:80"
     depends_on:
       - backend
 
 volumes:
+  auth_postgres_data:
   postgres_data:
